@@ -1769,7 +1769,7 @@ fn foam_bubble(edge: f32, side: f32, solid: f32, aa: f32) -> vec3f {
 }
 
 /**
- * The same for a large bubble, fitted to bubbles in the reference. Sum <= 1, the rest shows what lies
+ * The same for a large bubble, fitted to large bubbles on a real beach. Sum <= 1, the rest shows what lies
  * behind. Seen across, from the sun to the far side: a crescent as bright as the foam, a grey window,
  * a dark core, and in thick foam a light far rim where the light that went through the bubble lands.
  */
@@ -2478,8 +2478,7 @@ fn foam_shade(f: FoamSurface, normal: vec3f, view: vec3f, light: FoamLight) -> v
   let n = normalize(normal - vec3f(f.slope.x, 0.0, f.slope.y));
   let nl = dot(n, light.sun);
   let direct = 0.5 * (nl + sqrt(nl * nl + vec3f(0.024, 0.018, 0.013)));
-  // Albedos are calibrated so that flat closed foam is 1.3 to 1.7 times as bright as lit dry sand, as in
-  // the reference: a foam layer on water is no deep snow, light leaks into the water below.
+  // Albedos are calibrated so that flat closed foam is 1.3 to 1.7 times as bright as lit dry sand: a foam layer on water is no deep snow, light leaks into the water below.
   let white = vec3f(0.66, 0.655, 0.645) * inv * (sunE * direct + light.skyE * (f.occlusion * (0.5 + 0.5 * n.y)));
 
   // Bubble walls: bright arc towards the sun, sky light on the far side.
@@ -2576,7 +2575,7 @@ fn foam_drift_reset(drift: vec4f, reset: u32, cycle: f32, stranded: bool) -> vec
  * Foam is a raft, not ink: its pattern does not follow every eddy of the water. Two things keep it
  * from being drawn out into threads, both in the solver and in the lab:
  *  - the drift moves with the water smoothed over a few decimetres (\`foam_RAFT_FOLLOW\` of it), which
- *    brings the strain down to that of the reference, 0.3 to 0.6 per second;
+ *    brings the strain down to that of real swash foam, 0.3 to 0.6 per second;
  *  - where a phase is still stretched beyond about 2 : 1, it slips over the water (foam_drift_relax).
  * The density keeps following the water itself, so swirls stay swirls; only the lace inside them lags.
  */
@@ -2802,13 +2801,13 @@ const sand_DETAIL_SLOPE = 0.5;
 // The ripple map holds an envelope that covers this many wavelengths.
 const sand_RIPPLE_WAVES = 48.0;
 const sand_RIPPLE_STEP = 0.08726646; // 5 degrees between neighbouring domains
-// Ripple wavelength, m. Measured in the reference: wind ripples 5 to 9 cm, sea
+// Ripple wavelength, m. Targets: wind ripples 5 to 9 cm, sea
 // bed ripples 28 +- 4 cm with long straight crests.
 const sand_WIND_WAVELENGTH = 0.080;
 const sand_WAVE_WAVELENGTH = 0.28;
 // Crest to trough at full amplitude, m, and how far the crests lean downwind
 // (0 = symmetric, 1 = overturning). Height over wavelength sets the contrast,
-// which was matched to the reference: lee lines of wind ripples, 1.5 to 1.8
+// which was matched to the targets: lee lines of wind ripples, 1.5 to 1.8
 // between the flanks of bed ripples.
 const sand_WIND_HEIGHT = 0.0023;
 const sand_WAVE_HEIGHT = 0.019;
@@ -3222,7 +3221,7 @@ fn sand_filmNoise(noiseMap: texture_2d<f32>, samp: sampler, xz: vec2f, dx: vec2f
 //   depth   height of the sand tail in the lee of the stone, m. A negative depth
 //           turns the tail into a fading groove between two ridges. The horseshoe
 //           moat is there in both cases.
-// Measured in the reference: tails 4 to 6 stone diameters long (7 to 12 cm),
+// Targets: tails 4 to 6 stone diameters long (7 to 12 cm),
 // 1.2 to 2.6 cm wide, 2 to 3 mm high (depth about 0.15 x width), all parallel to
 // the backwash, about 5 per square metre.
 // Returns (height, dh/dx, dh/dz). Zero outside of
@@ -3333,8 +3332,8 @@ struct sand_Surface {
 // Water in the pores lowers the contrast in refraction, so light travels further
 // between two scattering events and more of it is absorbed: the albedo of one
 // scattering event w becomes w^k. \`path\` is k: 1 dry, 1.8 damp, 3.5 saturated.
-// Dark and blue channels lose most, so wet sand turns dark and orange (measured
-// in the reference: damp 0.72 and saturated 0.50 of dry, red to blue up by 1.3
+// Dark and blue channels lose most, so wet sand turns dark and orange (targets:
+// damp 0.72 and saturated 0.50 of dry, red to blue up by 1.3
 // and 2). Reflectance and single scattering albedo are related after Hapke.
 fn sand_moistAlbedo(dry: vec3f, path: f32) -> vec3f {
   let g = (1.0 - dry) / (1.0 + dry);
@@ -3451,7 +3450,7 @@ fn sand_surface(P: sand_Point, grainColor: texture_2d<f32>, grainShape: texture_
   let n1 = textureSampleGrad(noiseMap, samp, lane * P.xz, lane * P.dx, lane * P.dy);
   let n2 = textureSampleGrad(noiseMap, samp, P.xz.yx / 0.87 + 0.5 * n0.z, P.dx.yx / 0.87, P.dy.yx / 0.87);
 
-  // Moisture comes in steps, as on the reference beach. Capillarity draws the
+  // Moisture comes in steps, as on a real beach. Capillarity draws the
   // front between dry and damp (moisture 0.1 to 0.3): uneven on every scale and
   // fairly narrow. Above 0.72 the pores fill up towards saturation.
   let film = clamp(P.state.y, 0.0, 1.0) * (1.0 - P.submerged);
@@ -3652,7 +3651,7 @@ fn sand_surface(P: sand_Point, grainColor: texture_2d<f32>, grainShape: texture_
   S.albedo = min(dry * grain * darkening, vec3f(0.95)) * (1.0 - 0.10 * fringe);
 
   // Gloss: water between the grains evens out the surface. Drained saturated
-  // sand ends at GGX alpha 0.30, as fitted to the reference.
+  // sand ends at GGX alpha 0.30.
   // Once single grains are resolved, the roughness is that of their own skin.
   let resolved = smoothstep(0.0005, 0.00008, pixel);
   let base = mix(mix(0.92, 0.62, wet) - 0.07 * soaked, mix(0.72, 0.26, wet), resolved) + 0.10 * (gloss - 0.5) * wet;
@@ -5305,7 +5304,7 @@ fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: text
   P.sun = normalize(mix(sun, sand_refractedSun(sun), submerged));
   P.eye = v;
   var S = sand_surface(P, grainColor, grainShape, detailColor, detailShape, noiseMap, rippleMap, sandSmp);
-  // The film pattern drifts slowly while the water drains, as in the reference.
+  // The film pattern drifts slowly while the water drains.
   let F = sand_filmAt(noiseMap, sandSmp, q.xz, dx, dy, state.y * (1.0 - submerged), S.height + fine.x, frame_eye().w);
   S = sand_soakMargin(S, F);
   var cover = vec4f(0.0);
@@ -6555,7 +6554,7 @@ fn bake_relief(uv: vec2f) -> bake_Relief {
 }
 
 // Tone of the sand matrix from 3 to 120 mm: equal contrast in every octave,
-// darker sand being browner. Calibrated against footage, 4 to 6 % per octave.
+// darker sand being browner, 4 to 6 % per octave.
 fn bake_clumps(uv: vec2f) -> vec3f {
   var t = 0.0;
   var hue = 0.0;
