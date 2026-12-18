@@ -14,7 +14,7 @@
  * ground under the cursor gives, carries it and lets it go where it is wanted, and the water then finds its own way.
  */
 import type { Impulse, WaterSource } from '../../sim/Water.ts';
-import { stoneSplash } from '../../render/spray/splash.ts';
+import { collapseTime, stoneSplash } from '../../physics/splash.ts';
 import type { GroundSample, InteractionWorld, Vec3 } from '../contracts.ts';
 import type { Target } from './Aim.ts';
 import type { Lens } from './Lens.ts';
@@ -479,13 +479,19 @@ export class Orb {
     const impact = Math.hypot(v.x, v.y, v.z);
     const at = { x: c.x, y: y + 0.01, z: c.z };
     if (s.depth > 0.25 * r) {
-      // Into deep water like a stone of its size: crown, crater, the closing jet.
-      const splash = stoneSplash({ position: at, velocity: v, radius: r, depth: s.depth });
-      events.spray?.(splash.burst);
-      for (const i of splash.impulses) {
-        if (i.delay <= 0) events.waterImpulse?.(i);
-        else this.later.push({ due: this.time + i.delay, impulse: i });
-      }
+      // The orb bursts on contact. It has no solid in the solver to displace the water.
+      const { burst, impulse, impact: speed, white } = stoneSplash({ position: at, velocity: v, radius: r, depth: s.depth });
+      events.spray?.(burst);
+      const crater = Math.min(0.27 * r * Math.sqrt(speed / 4), 0.6 * s.depth);
+      const close = this.time + collapseTime(r);
+      events.waterImpulse?.({ ...impulse, lift: -crater });
+      this.later.push({ due: close, impulse: {
+        x: c.x + v.x * 0.02, z: c.z + v.z * 0.02, radius: Math.max(r, 0.075),
+        lift: 0.7 * crater, radial: -clamp(0.04 * speed, 0.02, 0.2), foam: 0.38 * white,
+      } });
+      this.later.push({ due: close + 2.2 * Math.sqrt(r / G), impulse: {
+        x: c.x, z: c.z, radius: Math.max(1.6 * r, 0.1), lift: -0.3 * crater, radial: 0.07, foam: 0.2 * white,
+      } });
     } else {
       // On the beach it bursts into a sheet that runs out on all sides, and throws drops up at its edge.
       events.spray?.({

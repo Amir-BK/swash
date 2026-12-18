@@ -9,10 +9,11 @@ import type { SprayBurst, Vec3 } from '../../src/app/contracts.ts';
 import { QUALITY } from '../../src/app/quality.ts';
 import { Kernel } from '../../src/gpu/kernel.ts';
 import { Profiler } from '../../src/gpu/profiler.ts';
+import { stoneSplash } from '../../src/physics/splash.ts';
 import type { Body } from '../../src/render/BodyPool.ts';
 import { Post } from '../../src/render/post/Post.ts';
 import postCode from '../../src/render/post/post.wgsl?raw';
-import { dripBurst, stoneSplash, type TimedImpulse } from '../../src/render/spray/splash.ts';
+import { dripBurst } from '../../src/render/spray/splash.ts';
 import { Spray } from '../../src/render/spray/Spray.ts';
 import { World } from '../../src/sim/World.ts';
 import { LabScene } from './scene.ts';
@@ -70,7 +71,6 @@ const wind: [number, number] = [num('wind', 4.5) * Math.cos(1.05), num('wind', 4
 // --------------------------------------------------------------------------- a stone on a simple trajectory
 interface Flying { body: Body; p: Vec3; v: Vec3; r: number; yaw: number; level: number; floor: number; wet: boolean; since: number; hand?: boolean }
 let flying: Flying[] = [];
-let due: TimedImpulse[] = [];
 function throwStone(o: { x: number; z: number; r: number; v: Vec3; level?: number; depth?: number; above?: number }): void {
   const [level, depth] = water(o.x, o.z);
   const wetLevel = o.level ?? level;
@@ -91,7 +91,7 @@ function moveStones(dt: number): void {
       s.wet = true;
       const plan = stoneSplash({ position: { x: s.p.x, y: s.level, z: s.p.z }, velocity: { ...s.v }, radius: s.r, depth: s.level - s.floor });
       spray.burst(plan.burst);
-      due.push(...plan.impulses.map((i) => ({ ...i })));
+      world.water.addImpulse(plan.impulse);
     }
     const rest = s.floor + s.r * 0.45;
     if (s.p.y < rest) { s.p.y = rest; s.v = { x: 0, y: 0, z: 0 }; s.body.rests = true; }
@@ -99,8 +99,6 @@ function moveStones(dt: number): void {
     scene.wetness[s.body.slot * 4] = s.level;
     scene.wetness[s.body.slot * 4 + 1] = s.wet ? 1 : 0;
   }
-  for (const i of due) { i.delay -= dt; if (i.delay <= 0) world.water.addImpulse(i); }
-  due = due.filter((i) => i.delay > 0);
 }
 
 // --------------------------------------------------------------------------- frame
@@ -186,7 +184,7 @@ const api = {
   sheet: (w: number, h: number) => { paper.width = w; paper.height = h; ink.fillStyle = '#111'; ink.fillRect(0, 0, w, h); },
   sheetData: () => paper.toDataURL('image/png').split(',')[1],
   look: (p: [number, number, number], t: [number, number, number], fov?: number) => { scene.look(p, t, fov); post.cut(); },
-  clearStones: () => { for (const s of flying) { s.body.visible = false; s.body.matrix.copy(placement(0, -50, 0, 0.01, 0)); } flying = []; due = []; },
+  clearStones: () => { for (const s of flying) { s.body.visible = false; s.body.matrix.copy(placement(0, -50, 0, 0.01, 0)); } flying = []; },
   shadow: (on: boolean) => { useShadow = on; },
   ms: () => Object.fromEntries([...profiler.ms].map(([k, v]) => [k, +v.toFixed(4)])),
   alive: () => spray.alive,

@@ -9,15 +9,15 @@ import { downloadFloats } from '../gpu/download.ts';
 import { Profiler } from '../gpu/profiler.ts';
 import type { WaterEntry } from '../physics/Events.ts';
 import { Physics } from '../physics/Physics.ts';
+import { stoneSplash } from '../physics/splash.ts';
 import { OrbLook } from '../render/Orb.ts';
 import { Pail } from '../render/Pail.ts';
 import { sandBalls } from '../render/sandball/SandBallLook.ts';
 import { SolidSet } from '../render/Solids.ts';
-import { dripBurst, stoneSplash } from '../render/spray/splash.ts';
+import { dripBurst } from '../render/spray/splash.ts';
 import { waterOptics, type WaterTint } from '../render/underwater/optics.ts';
 import { View } from '../render/View.ts';
 import { SurfSense } from '../sim/SurfSense.ts';
-import type { Impulse } from '../sim/Water.ts';
 import { World } from '../sim/World.ts';
 import { Camp } from '../world/camp/Camp.ts';
 import { Flora } from '../world/flora/Flora.ts';
@@ -117,8 +117,6 @@ export class App {
   /** Wind 10 m above the ground along x and z, m/s, as the settings have it. */
   private readonly wind: [number, number] = [0, 0];
   private readonly forward = new Vector3();
-  /** Water impulses of splashes that are due later, at world time `due`. */
-  private readonly later: { due: number; impulse: Impulse }[] = [];
   private dropped = 0;
   /** The plants of the scene, if it has any. */
   flora: Flora | null = null;
@@ -189,7 +187,7 @@ export class App {
     }
     // Trunks by the beach and the campfire's wood stop the visitor and what is thrown.
     for (const t of [...(flora?.trunks() ?? []), ...(camp?.obstacles ?? [])]) physics.addObstacle(t.a, t.b, t.radius);
-    // Stones splash through stoneSplash() below, which gives drops and water impulses together. Balls still splash in the physics.
+    // Send each entry straight to the spray and water pools, outside the smaller physics event budgets.
     physics.events.stoneSplashes = false;
     // Everything the hands can bring into the world later exists now, so that view.compile() below compiles it:
     // the beach ball, the balls of sand and the bucket. Made at the first use instead, each one compiled its
@@ -432,7 +430,6 @@ export class App {
     // Also lets the stones lie down again without pushing up a rim.
     this.world.sand.reset();
     this.view.spray.clear();
-    this.later.length = 0;
   }
 
   /** The picture as shown, as PNG, without the interface. In the photo mode the camera takes it. */
@@ -651,18 +648,12 @@ export class App {
       if (e.kind === 'ball') continue;
       const s = stoneSplash(e);
       spray.burst(s.burst);
-      for (const i of s.impulses) this.later.push({ due: world.time + i.delay, impulse: i });
+      world.water.addImpulse(s.impulse);
     }
     this.drip(dt);
     // Knocks on sand and stone and the splashes of stones: their sound comes from the physics even though
     // the drops come from stoneSplash() above. The engine drops them while nothing is audible.
     if (this.audio) for (const e of events.impacts) this.audio.trigger(e);
-    const end = world.time + dt;
-    for (let i = this.later.length - 1; i >= 0; i--) {
-      if (this.later[i].due > end) continue;
-      world.water.addImpulse(this.later[i].impulse);
-      this.later.splice(i, 1);
-    }
 
     const camera = view.camera;
     camera.getWorldDirection(this.forward);

@@ -1,5 +1,7 @@
 /**
  * Top-down map of every solid object: r = highest, a = lowest point per cell.
+ * G and B keep the top of the resting bodies and the underside of the moving ones
+ * apart. Otherwise a stone flying over a submerged rock joins it into one tall wall.
  * Max and min come out of one pass through blending, without a depth buffer.
  * The solver reads it to block, squeeze and displace water; the sand solver
  * reads it to keep sand out of objects and to press prints.
@@ -21,10 +23,14 @@ struct V { @builtin(position) pos: vec4f, @location(0) y: f32 }
 // What rests on the ground is a wall down to the sand. Were the gap under its bulging flanks
 // left open, water would be squeezed in and out of it all the time.
 override RESTS = false;
-@fragment fn fs(v: V) -> @location(0) vec4f { return vec4f(v.y, 0.0, 0.0, select(v.y, -1000.0, RESTS)); }`;
+@fragment fn fs(v: V) -> @location(0) vec4f {
+  // The colour channels blend by maximum, so the moving body's bottom is negated.
+  if (RESTS) { return vec4f(v.y, v.y, -1000.0, -1000.0); }
+  return vec4f(v.y, -1000.0, -v.y, v.y);
+}`;
 
 export class SolidMap {
-  /** rgba16float: r = top, a = bottom. Empty cells hold -1000 and +1000. */
+  /** rgba16float: top, resting top, negated moving bottom, bottom. */
   readonly texture: GPUTexture;
   private readonly fixed: GPUTexture;
   private readonly pipelines: { free: GPURenderPipeline; rests: GPURenderPipeline };
@@ -54,7 +60,7 @@ export class SolidMap {
   private draw(encoder: GPUCommandEncoder, target: GPUTexture, fixed: boolean, clear: boolean, profiler?: Profiler): void {
     const pass = encoder.beginRenderPass({
       label: 'solids', ...(profiler?.pass('solids') as object),
-      colorAttachments: [{ view: target.createView(), loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: [-1000, 0, 0, 1000] }],
+      colorAttachments: [{ view: target.createView(), loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: [-1000, -1000, -1000, 1000] }],
     });
     pass.setBindGroup(0, this.group);
     this.pool.bindGeometry(pass);

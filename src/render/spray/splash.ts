@@ -4,7 +4,7 @@
  * motion: a crown that shoots up and tears, then the cavity closes and a jet rises.
  */
 import type { SprayBurst, Vec3 } from '../../app/contracts.ts';
-import type { Impulse } from '../../sim/Water.ts';
+import { collapseTime, crownDrops } from '../../physics/splash.ts';
 
 const G = 9.81;
 /** Radius of the rising column relative to the stone. */
@@ -19,63 +19,6 @@ export const MAX_ORDERS = 96;
 /** Crown films and jets that are drawn as surfaces: 5 vec4 each. */
 export const SHEET_FLOATS = 20;
 export const MAX_SHEETS = 24;
-
-export interface StoneEntry {
-  /** Where the stone meets the surface. */
-  position: Vec3;
-  /** m/s at that moment. */
-  velocity: Vec3;
-  /** Mean radius of the stone in metres. */
-  radius: number;
-  /** Water depth in metres. */
-  depth: number;
-}
-
-/** An impulse for Water.addImpulse() that is due `delay` seconds after the contact. */
-export interface TimedImpulse extends Impulse { delay: number }
-
-export interface StoneSplash { burst: SprayBurst; impulses: TimedImpulse[] }
-
-/** Speed of the crown for an impact speed, m/s. */
-const crownSpeed = (impact: number): number => 0.62 * impact + 0.25;
-/** Drops that a stone of this radius throws up when its crown leaves with `speed`. */
-function crownDrops(radius: number, speed: number): number {
-  const impact = Math.max((speed - 0.25) / 0.62, 0.2);
-  return clamp(900 * (radius / 0.075) ** (radius < 0.075 ? 1.05 : 1.3) * (impact / 5) ** 1.2, 14, 6000);
-}
-
-/** Everything a stone does when it enters the water: drops for Spray, impulses for Water. */
-export function stoneSplash(e: StoneEntry): StoneSplash {
-  const { position: p, velocity: v, radius: r } = e;
-  const side = Math.hypot(v.x, v.z);
-  const impact = Math.hypot(v.y, 0.5 * side);
-  const speed = crownSpeed(impact);
-  const feed = clamp(e.depth / (0.8 * r), 0, 1);
-  const tilt = { x: 0.32 * v.x, y: speed, z: 0.32 * v.z };
-  const length = Math.hypot(tilt.x, tilt.y, tilt.z);
-  // Kept just below the steepness at which the water solver starts to break and foam by itself:
-  // twice as much turns a single stone into square metres of white water.
-  const crater = Math.min(0.27 * r * Math.sqrt(impact / 4), 0.6 * e.depth);
-  const close = collapseTime(r);
-  // Small stones plop in cleanly, only heavy or fast ones drag air along.
-  const white = clamp((r / 0.12) * (impact / 5) * feed, 0, 1);
-  const push = 0.12 * side;
-  const dir = side > 1e-3 ? { x: v.x / side, z: v.z / side } : { x: 0, z: 0 };
-  return {
-    burst: {
-      kind: 'splash', position: { ...p }, direction: { x: tilt.x / length, y: tilt.y / length, z: tilt.z / length },
-      speed, spread: 0.5, radius: r, count: Math.round(crownDrops(r, speed)), size: 0.0021 * Math.sqrt(r / 0.075),
-    },
-    impulses: [
-      { delay: 0, x: p.x, z: p.z, radius: Math.max(1.35 * r, 0.085), lift: -crater, radial: clamp(0.11 * impact, 0.06, 0.65), pushX: dir.x * push, pushZ: dir.z * push, foam: 0.34 * white },
-      { delay: close, x: p.x + v.x * 0.02, z: p.z + v.z * 0.02, radius: Math.max(1.0 * r, 0.075), lift: 0.7 * crater, radial: -clamp(0.04 * impact, 0.02, 0.2), foam: 0.38 * white },
-      { delay: close + 2.2 * Math.sqrt(r / G), x: p.x, z: p.z, radius: Math.max(1.6 * r, 0.1), lift: -0.3 * crater, radial: 0.07, foam: 0.2 * white },
-    ],
-  };
-}
-
-/** Seconds until the cavity behind a stone closes; practically independent of its speed. */
-export function collapseTime(radius: number): number { return 2.06 * Math.sqrt(radius / G); }
 
 /**
  * Water running off something that was lifted out. Call every frame with the seconds since it

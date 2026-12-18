@@ -88,30 +88,47 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   let n = vec2f(textureDimensions(S0));
   var s = textureLoad(S0, i, 0);
   let sand = sand_at(i, n);
-  let solid = textureLoad(solids, i, 0).xw; // top, bottom
-  let level = s.x + s.w;
+  let solid = textureLoad(solids, i, 0); // top, resting top, negated moving bottom, bottom
+  let oldPress = textureLoad(loadIn, i, 0).x;
+  let previous = s.w + oldPress;
 
-  var bed = sand;
+  var bed = select(sand, solid.y, solid.y > sand + 0.01);
   var press = 0.0;
-  var stone = false;
-  if (solid.x > sand + 0.01) {
-    if (solid.y <= sand + 0.03) {
+  if (solid.x > bed + 0.01) {
+    let bottom = -solid.z;
+    if (bottom <= bed + 0.03) {
       bed = solid.x;
-      stone = true;
-    } else {
+    } else if (s.x > DRY || oldPress > 0.0) {
       // Floating, falling or carried: the submerged part lifts the pressure head.
-      press = clamp(min(solid.x, sand + s.x + textureLoad(loadIn, i, 0).x) - max(solid.y, sand), 0.0, 3.0);
+      press = clamp(min(solid.x, previous + s.x) - bottom, 0.0, 3.0);
     }
   }
-  // Limit how fast the bed may jump, otherwise a landing boulder acts like a detonation.
-  if (P.reset == 0u) {
-    let rate = 5.0 * P.frameDt;
-    bed = clamp(bed, s.w - 20.0 * rate, s.w + rate);
-  }
-  s.w = bed;
-
+  let stone = bed > sand;
   if (P.reset != 0u) {
+    press = 0.0;
     s = vec4f(max(P.seaLevel - bed, 0.0), 0.0, 0.0, bed);
+  } else {
+    let rate = 5.0 * P.frameDt;
+    if ((stone && s.x > DRY) || press > 0.0 || oldPress > 0.0) {
+      // The same solid displaces water first as a pressure load, then as raised bed.
+      // Transfer the head already there on contact. Starting the bed at the sand
+      // again would open a hole the height of the boulder, then fill it a second time.
+      let change = bed + press - previous;
+      var head = bed + press;
+      if (abs(change) > DRY) {
+        // A depth-averaged column cannot follow every edge that crosses a cell in
+        // one frame. Spread changes (also the trailing edge) over the time a gravity
+        // wave takes to cross one water depth, h / sqrt(g h). Leave water mass alone.
+        let depth = max(s.x + previous - sand, P.dx);
+        let follow = 1.0 - exp(-P.frameDt * sqrt(P.g / depth));
+        head = previous + clamp(follow * change, -rate, rate);
+      }
+      if (stone) { bed = max(sand, min(bed, head)); }
+      press = max(0.0, head - bed);
+    } else {
+      bed = clamp(bed, s.w - 20.0 * rate, s.w + rate);
+    }
+    s.w = bed;
   }
 
   // Water on a stone does not reach the sand below it: it runs off, and what is left in a thin film or a

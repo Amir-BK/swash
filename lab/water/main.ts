@@ -31,7 +31,10 @@ const stones: [number, number, number][] = [[-3, -5.2, 0.9], [2.4, -4.4, 0.35], 
       const rc = Math.ceil(r / dx);
       for (let j = Math.floor(c[1] - rc); j <= c[1] + rc; j++) for (let i = Math.floor(c[0] - rc); i <= c[0] + rc; i++) {
         const x = (i + 0.5 - c[0]) * dx, z = (j + 0.5 - c[1]) * dx, d2 = r * r - x * x - z * z;
-        if (d2 > 0) { data[(j * N + i) * 4] = -0.1 + Math.sqrt(d2) * 0.9; data[(j * N + i) * 4 + 3] = -5; }
+        if (d2 > 0) {
+          const top = -0.1 + Math.sqrt(d2) * 0.9;
+          data.set([top, top, -1000, -5], (j * N + i) * 4);
+        }
       }
     }
   }

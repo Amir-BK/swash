@@ -11,12 +11,14 @@ export default async ({ page, log }) => {
       const d = new Uint16Array(b.getMappedRange().slice(0)); b.destroy(); let max = 0, cells = 0; for (let i = 0; i < N * N; i++) { const v = half(d[i * 4]); max = Math.max(max, v); if (v > 0.25) cells++; } return `${max.toFixed(2)}/${(cells * dx * dx * 1e4).toFixed(0)}cm2`;
     };
     const lines = [];
-    const variants = { now: [1, 1, 1], nofoam: [1, 1, 0], more: [1.4, 1.4, 1] };
-    for (const [r, u] of [[0.025, 5], [0.075, 5], [0.2, 5], [0.2, 9]]) for (const [name, [kl, kr, kf]] of Object.entries(variants)) {
+    const variants = { now: [1, 1], nofoam: [1, 0], more: [1.4, 1] };
+    for (const [r, u] of [[0.025, 5], [0.075, 5], [0.2, 5], [0.2, 9]]) for (const [name, [kr, kf]] of Object.entries(variants)) {
       const level = lab.sample(0, z0).water[0];
       const plan = lab.stoneSplash({ position: { x: 0, y: level, z: z0 }, velocity: { x: 0, y: -u, z: 0 }, radius: r, depth: 0.8 });
-      let due = plan.impulses.map((i) => ({ ...i, lift: i.lift * kl, radial: i.radial * kr, foam: i.foam * kf })); const marks = [0.15, 0.4, 0.8, 1.6, 3]; const res = []; let t = 0;
-      while (marks.length) { const enc = device.createCommandEncoder(); for (const i of due) { i.delay -= 1 / 60; if (i.delay <= 0) world.water.addImpulse(i); } due = due.filter((i) => i.delay > 0); world.step(enc, 1 / 60); device.queue.submit([enc.finish()]); t += 1 / 60; if (t >= marks[0]) { marks.shift(); res.push(await patch()); } }
+      const i = plan.impulse;
+      world.water.addImpulse({ ...i, radial: i.radial * kr, foam: i.foam * kf });
+      const marks = [0.15, 0.4, 0.8, 1.6, 3]; const res = []; let t = 0;
+      while (marks.length) { const enc = device.createCommandEncoder(); world.step(enc, 1 / 60); device.queue.submit([enc.finish()]); t += 1 / 60; if (t >= marks[0]) { marks.shift(); res.push(await patch()); } }
       lines.push(`r ${r} u ${u} ${name.padEnd(14)} ${res.join('  ')}`);
       for (let k = 0; k < 6; k++) { world.advance(2, 1 / 30); await device.queue.onSubmittedWorkDone(); }
     }

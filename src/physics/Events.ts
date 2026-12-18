@@ -4,6 +4,7 @@ import type { Impulse } from '../sim/Water.ts';
 import type { Rigid } from './Rigid.ts';
 import { MATERIALS, type BodyKind } from './Rigid.ts';
 import { clamp, smoothstep } from './math.ts';
+import { stoneSplash } from './splash.ts';
 
 /** Something broke through the water surface from above in this frame. */
 export interface WaterEntry {
@@ -79,11 +80,10 @@ export class PhysicsEvents {
   readonly craters: Crater[] = [];
   /**
    * False: stones and wood that enter the water only sound and appear in `entries`; whoever draws
-   * splashes makes the drops and water impulses from those (stoneSplash in src/render/spray/splash.ts).
-   * Beach balls always splash here, they are too light for a stone's crater.
+   * splashes calls stoneSplash on those entries directly. Beach balls always splash here.
    */
   stoneSplashes = true;
-  /** Pushes that belong to a splash but come later, with the time they are due. */
+  /** The rebound of a beach ball, with the time it is due. */
   private readonly later: { due: number; impulse: Impulse }[] = [];
 
   /** Start of a frame that reaches until `time`: forgets the last one and releases what is due. */
@@ -187,14 +187,20 @@ export class PhysicsEvents {
     b.sounded[SOUND.splash] = time;
 
     const ux = v[0] - patch.flowX, uy = v[1] - patch.waterRise, uz = v[2] - patch.flowZ;
-    this.entries.push({ body: b.id, kind: b.kind, position: at, velocity: { x: ux, y: uy, z: uz }, radius: r, mass: b.mass, depth });
-    if (!ball && !this.stoneSplashes) return;
+    const entry = { body: b.id, kind: b.kind, position: at, velocity: { x: ux, y: uy, z: uz }, radius: r, mass: b.mass, depth };
+    this.entries.push(entry);
+    if (!ball) {
+      if (this.stoneSplashes) {
+        const splash = stoneSplash(entry);
+        if (this.impulses.length < MAX_IMPULSES) this.impulses.push(splash.impulse);
+        if (this.sprays.length < MAX_SPRAYS) this.sprays.push(splash.burst);
+      }
+      return;
+    }
 
-    // A crater opens, closes after a time that only depends on the size, and throws up a
-    // hump that sinks back once more. The moving body itself displaces water on top of that.
+    // The light ball rebounds at the surface.
     const punch = smoothstep(0.5, 4, speed);
-    // Light things do not go under, and clean little stones drag no air along.
-    const weight = ball ? 0.35 : 1;
+    const weight = 0.35;
     const crater = Math.min(0.75 * r * Math.sqrt(speed / 4), 0.8 * depth) * body * weight;
     const white = clamp((r / 0.12) * (speed / 5), 0, 1) * body * weight;
     const push = 0.22 * body * weight;
@@ -219,13 +225,6 @@ export class PhysicsEvents {
         kind: 'splash', position: at, direction: { x: dx, y: dy, z: dz }, speed: clamp(0.62 * speed, 0.6, 6.5), spread: 0.42,
         count: Math.round((clamp(900 * body * punch * Math.min(1, (r / 0.16) ** 1.4), 0, 1400) + 24) * weight), size: clamp(0.0012 + 0.014 * r, 0.0014, 0.0045), radius: 1.05 * r,
       });
-      // Jet: the cavity closes and shoots a few large drops straight up.
-      if (!ball && body > 0.8 && depth > 1.4 * r && speed > 2 && this.sprays.length < MAX_SPRAYS) {
-        this.sprays.push({
-          kind: 'splash', position: at, direction: { x: 0.2 * dx, y: 1, z: 0.2 * dz }, speed: clamp(0.5 * speed, 1, 4.5), spread: 0.08,
-          count: Math.round(clamp(160 * punch * (r / 0.12), 8, 260)), size: clamp(0.002 + 0.02 * r, 0.002, 0.007), radius: 0.25 * r,
-        });
-      }
     }
   }
 

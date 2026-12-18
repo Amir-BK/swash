@@ -29,6 +29,7 @@ async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) =
     const top = stone?.(x, z) ?? -1000;
     if (top > b) {
       bounds[(j * n + i) * 4] = top;
+      bounds[(j * n + i) * 4 + 1] = top;
       bounds[(j * n + i) * 4 + 3] = -1000;
       b = top;
     }
@@ -60,7 +61,7 @@ async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) =
     return data;
   };
   const volume = (s: Float32Array) => { let v = 0; for (let i = 0; i < s.length; i += 4) v += s[i]; return v * dx * dx; };
-  return { water, run, read, write, volume, dx, n, start: st };
+  return { water, run, read, write, volume, dx, n, start: st, solids, bounds };
 }
 
 // Raise a still lake in one frame. It must cover the low ledge immediately, right up
@@ -94,11 +95,42 @@ export async function stoneSurface(device: GPUDevice) {
   return { maxLevelError, ledgeDepth, minSheet, pass: maxLevelError < 1e-4 && Math.abs(ledgeDepth - 0.15) < 1e-4 && minSheet > 0 };
 }
 
+// A submerged block settles the last few centimetres onto flat sand. Its thickness
+// is unchanged. The pressure it exerted becomes bed height without making a wave.
+export async function stoneContact(device: GPUDevice) {
+  const n = 256;
+  const t = await bench(device, n, () => -1, (_x, _z, b) => -b,
+    (x, z) => Math.abs(x) < 0.6 && Math.abs(z) < 0.6 ? -0.25 : -1000);
+  const load = new Float32Array(n * n);
+  for (let i = 0; i < load.length; i++) {
+    load[i] = t.start[i * 4 + 3] + 1;
+    t.start[i * 4 + 3] = -1;
+  }
+  t.write();
+  device.queue.writeTexture({ texture: t.water.load.read }, load, { bytesPerRow: n * 4 }, [n, n]);
+  await t.run(1 / 60, 1);
+  // A second stone passes half a metre above the water, over the block.
+  // Its top and the block's bottom must not become one solid.
+  for (let i = 0; i < load.length; i++) {
+    if (load[i]) t.bounds.set([1.25, -0.25, -0.5, -1000], i * 4);
+  }
+  device.queue.writeTexture({ texture: t.solids }, t.bounds, { bytesPerRow: n * 16 }, [n, n]);
+  await t.run(1 / 60, 2);
+  const s = await t.read();
+  let maxSpeed = 0, maxLevelError = 0;
+  for (let i = 0; i < s.length; i += 4) {
+    maxSpeed = Math.max(maxSpeed, Math.abs(s[i + 1]), Math.abs(s[i + 2]));
+    maxLevelError = Math.max(maxLevelError, Math.abs(s[i] + s[i + 3]));
+  }
+  return { maxSpeed, maxLevelError, pass: maxSpeed < 1e-4 && maxLevelError < 1e-4 };
+}
+
 export async function runTests(n = 1024) {
   const { device } = await createGpu();
   device.addEventListener('uncapturederror', (e) => console.error('[gpu]', (e as GPUUncapturedErrorEvent).error.message));
   const out: Record<string, unknown> = {};
   out.stoneSurface = await stoneSurface(device);
+  out.stoneContact = await stoneContact(device);
 
   // 1. Lake at rest over rough ground with islands.
   {

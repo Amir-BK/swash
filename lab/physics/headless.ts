@@ -329,20 +329,27 @@ const tests: Record<string, () => Promise<void>> = {
 
   async entry() {
     console.log('entry: stones hit the water');
-    for (const [r, v] of [[0.03, 5], [0.1, 5], [0.2, 4]] as const) {
-      const { e, beach } = await scene({ height: () => -0.7, water: () => ({ level: 0, fx: 0, fz: 0, rise: 0 }) });
-      const b = stone(e, r, 0, 0.5, 0);
+    for (const [r, v] of [[0.03, 5], [0.1, 5], [0.2, 4], [0.65, 4]] as const) {
+      const { e, beach } = await scene({ height: () => -Math.max(0.7, 2 * r), water: () => ({ level: 0, fx: 0, fz: 0, rise: 0 }) });
+      const b = stone(e, r, 0, Math.max(0.5, 2 * r), 0);
       b.v.set([1.5, -v, 0]);
       let entries = 0, impulses = 0, drops = 0, floor = 0, after = 0, sounds = '';
+      let outward = false, lifts = 0;
       run(e, beach, 4, (t) => {
-        entries += e.events.entries.length; impulses += e.events.impulses.filter((i) => i.lift).length;
+        entries += e.events.entries.length;
+        // Horizontal drag can follow the sinking stone. Only the entry starts a ring.
+        for (const i of e.events.impulses) {
+          if (i.radial) { impulses++; outward = i.radial > 0 && e.events.entries.length === 1; }
+          if (i.lift) lifts++;
+        }
         for (const s of e.events.sprays) drops += s.count;
         for (const i of e.events.impacts) { sounds += ` ${i.kind} ${f(i.energy, 2)}`; if (i.kind === 'rock-sand') floor = i.speed; }
         if (after === 0 && t > 0.2 && b.p[1] < -0.35) after = -b.v[1];
       });
       // Terminal velocity of a compact stone.
       const terminal = Math.sqrt((8 * r * 9.81 * (b.mass / b.shape.volume / 1025 - 1)) / (3 * 0.9));
-      console.log(`  ${f(b.mass, 2)} kg at ${v} m/s: ${entries} entry, ${impulses} pushes, ${drops} drops, sinks at ${f(after, 2)} m/s (free fall in water about ${f(terminal, 2)}), reaches the bed with ${f(floor, 2)} m/s, asleep ${b.asleep},${sounds}`);
+      console.log(`  ${f(b.mass, 2)} kg at ${v} m/s: entries ${entries}, radial pushes ${impulses}, ${drops} drops, sinks at ${f(after, 2)} m/s (free fall in water about ${f(terminal, 2)}), reaches the bed with ${f(floor, 2)} m/s, asleep ${b.asleep},${sounds}`);
+      check(impulses === 1 && outward && lifts === 0 && drops > 0, 'one outward push on entry, no water added or removed');
       check(entries === 1 && b.asleep && after < terminal * 1.5, 'one splash, then it sinks and rests');
     }
     {
@@ -353,7 +360,7 @@ const tests: Record<string, () => Promise<void>> = {
       b.v.set([1.5, -5, 0]);
       let entries = 0, pushes = 0, drops = 0, splash = 0;
       run(e, beach, 2, () => {
-        entries += e.events.entries.length; pushes += e.events.impulses.filter((i) => i.lift).length;
+        entries += e.events.entries.length; pushes += e.events.impulses.filter((i) => i.lift || i.radial).length;
         for (const s of e.events.sprays) drops += s.count;
         splash += e.events.impacts.filter((i) => i.kind === 'splash').length;
       });
