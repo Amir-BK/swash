@@ -34,6 +34,11 @@ export const SETTINGS = {
   timelapse: { kind: 'range', group: 'light', label: { de: 'Zeitraffer', en: 'Time lapse' }, value: 0, min: 0, max: 60, step: 1, unit: 'min/s', advanced: true } as RangeDef,
   haze: { kind: 'range', group: 'light', label: { de: 'Dunst', en: 'Haze' }, value: 0.2, min: 0, max: 1, step: 0.01 } as RangeDef,
   clouds: { kind: 'range', group: 'light', label: { de: 'Schleierwolken', en: 'Cirrus' }, value: 0.1, min: 0, max: 1, step: 0.01 } as RangeDef,
+  // Cloud formations around the place, see render/sky/formations.ts (WEATHERS).
+  weather: { kind: 'choice', group: 'light', label: { de: 'Wetter', en: 'Weather' }, value: 'towers', options: [
+    { id: 'clear', label: { de: 'Klar', en: 'Clear' } }, { id: 'fair', label: { de: 'Heiter', en: 'Fair' } },
+    { id: 'towers', label: { de: 'Quelltürme', en: 'Towers' } }, { id: 'squall', label: { de: 'Böenfront', en: 'Squall' } },
+  ] } as ChoiceDef,
   exposure: { kind: 'range', group: 'light', label: { de: 'Belichtung', en: 'Exposure' }, value: 0, min: -2, max: 2, step: 0.1, unit: 'EV', format: signed, advanced: true } as RangeDef,
 
   swellHeight: { kind: 'range', group: 'sea', label: { de: 'Wellenhöhe', en: 'Wave height' }, value: 0.42, min: 0, max: 1, step: 0.01, unit: 'm' } as RangeDef,
@@ -84,11 +89,11 @@ export type Values = { [K in SettingKey]: SettingValue<K> };
 
 /** Named moods, applied on top of the current values. */
 export const PRESETS: { id: string; label: Text; values: Partial<Values> }[] = [
-  { id: 'evening', label: { de: 'Goldene Stunde', en: 'Golden hour' }, values: { time: 17.5, haze: 0.2, clouds: 0.1, swellHeight: 0.42, swellPeriod: 7.7, wind: 3.2 } },
-  { id: 'morning', label: { de: 'Stiller Morgen', en: 'Still morning' }, values: { time: 7.6, haze: 0.5, clouds: 0.2, swellHeight: 0.16, swellPeriod: 5.5, wind: 1.5 } },
-  { id: 'noon', label: { de: 'Mittagsruhe', en: 'Midday calm' }, values: { time: 12.5, haze: 0.15, clouds: 0.05, swellHeight: 0.26, swellPeriod: 5.5, wind: 3 } },
-  { id: 'surf', label: { de: 'Brandung', en: 'Surf' }, values: { time: 16.4, haze: 0.45, clouds: 0.5, swellHeight: 0.8, swellPeriod: 8, wind: 9 } },
-  { id: 'night', label: { de: 'Mondnacht', en: 'Moonlight' }, values: { time: 22.5, haze: 0.25, clouds: 0.15, swellHeight: 0.35, swellPeriod: 7, wind: 3 } },
+  { id: 'evening', label: { de: 'Goldene Stunde', en: 'Golden hour' }, values: { time: 17.5, haze: 0.2, clouds: 0.1, weather: 'towers', swellHeight: 0.42, swellPeriod: 7.7, wind: 3.2 } },
+  { id: 'morning', label: { de: 'Stiller Morgen', en: 'Still morning' }, values: { time: 7.6, haze: 0.5, clouds: 0.2, weather: 'fair', swellHeight: 0.16, swellPeriod: 5.5, wind: 1.5 } },
+  { id: 'noon', label: { de: 'Mittagsruhe', en: 'Midday calm' }, values: { time: 12.5, haze: 0.15, clouds: 0.05, weather: 'fair', swellHeight: 0.26, swellPeriod: 5.5, wind: 3 } },
+  { id: 'surf', label: { de: 'Brandung', en: 'Surf' }, values: { time: 16.4, haze: 0.45, clouds: 0.5, weather: 'squall', swellHeight: 0.8, swellPeriod: 8, wind: 9 } },
+  { id: 'night', label: { de: 'Mondnacht', en: 'Moonlight' }, values: { time: 22.5, haze: 0.25, clouds: 0.15, weather: 'fair', swellHeight: 0.35, swellPeriod: 7, wind: 3 } },
 ];
 
 const STORAGE_KEY = 'swash.settings.v1';

@@ -270,6 +270,7 @@ export class App {
       case 'time': { const p = sunAt(s.get('time')); const m = moonAt(s.get('time')); this.setSun(p.elevation, p.azimuth, m.elevation, m.azimuth); break; }
       case 'haze': view.sky.update({ haze: s.get('haze') }); break;
       case 'clouds': view.sky.update({ clouds: s.get('clouds') }); break;
+      case 'weather': view.formations.setWeather(s.get('weather')); break;
       case 'exposure': view.post.ev = s.get('exposure'); break;
       case 'swellHeight': case 'swellPeriod': case 'swellAngle':
         world.swell.set({ height: s.get('swellHeight'), period: s.get('swellPeriod'), direction: Math.PI / 2 + (s.get('swellAngle') * Math.PI) / 180 });

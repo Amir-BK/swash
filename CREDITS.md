@@ -27,7 +27,7 @@ Built by `tools/assets/flora.mjs`.
 
 ## Clouds (`public/cloudlab`)
 
-The cloud formations are drawn by [Cloud Lab](https://github.com/lovisdotio/cloud-lab) (MIT, Copyright (c) 2026 Lovis Odin, licence in `public/cloudlab/LICENSE`), a volumetric cloud renderer in WebGL 2. The copy in `public/cloudlab/engine` is changed: it can cut a formation's light off at the Earth's shadow, and it has a panorama mode that draws formations all around the eye as light responses instead of colours (`pano` in `trace.glsl`, the `probe` light in `library.mjs`, `panoBegin` to `panoRead` in `index.mjs`), which `src/render/sky/formations.ts` uses. Its `noise.mjs`, which builds `cells.dat`, is left out.
+The cloud formations are drawn by [Cloud Lab](https://github.com/lovisdotio/cloud-lab) (MIT, Copyright (c) 2026 Lovis Odin, licence in `public/cloudlab/LICENSE`), a volumetric cloud renderer in WebGL 2. The copy in `public/cloudlab/engine` is changed: it can cut a formation's light off at the Earth's shadow, and it has a panorama mode that draws formations all around the eye, at any size, as light responses instead of colours, and a map of their shadows on the ground (`pano` and `panoScale` in `trace.glsl`, the `probe` light in `library.mjs`, `panoBegin` to `panoShadow` in `index.mjs`), which `src/render/sky/formations.ts` uses. Its `noise.mjs`, which builds `cells.dat`, is left out.
 
 ## Libraries
 

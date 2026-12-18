@@ -45,7 +45,7 @@ fn life_light(heights: texture_2d<f32>, surf: texture_2d<f32>, foam: texture_2d<
   let L = normalize(mix(sun, flat, under));
   let nl = dot(N, L);
   // Look the shadow up from the lit side, so a leaf does not shade itself.
-  let vis = life_shadow(shadowMap, p, select(-N, N, nl >= 0.0)) * smoothstep(-0.03, 0.06, sun.y);
+  let vis = life_shadow(shadowMap, p, select(-N, N, nl >= 0.0)) * smoothstep(-0.03, 0.06, sun.y) * frame_cloud(p);
   let direct = E * light.sun * vis;
   var c = (s.albedo * max(nl, 0.0) + s.transmit * max(-nl, 0.0)) / LIFE_PI * direct;
 

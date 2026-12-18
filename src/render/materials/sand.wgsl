@@ -391,7 +391,7 @@ fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: text
   let smoothNormal = normalize(vec3f(-macroSlope.x, 1.0, -macroSlope.y));
   let n = normalize(vec3f(-macroSlope.x - S.slope.x, 1.0, -macroSlope.y - S.slope.y));
 
-  var vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, q, smoothNormal, noise);
+  var vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, q, smoothNormal, noise) * frame_cloud(q);
   var open = mix(1.0, sample_smooth(occlusion, smp, domain_uv(q.xz)).x, inside);
   var glow = 0.0;
   if (dist < 45.0 && inside > 0.0) {

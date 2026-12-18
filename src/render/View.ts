@@ -285,6 +285,8 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
   private uniforms(dt: number, jitter: [number, number], viewProj: Matrix4): void {
     const { frame: f, world, camera, shadow, caustics } = this;
     f.set('eye', camera.position, world.time);
+    const shade = this.formations.shade;
+    for (let i = 0; i < shade.length; i += 4) f.item('cloud', i >> 2, shade[i], shade[i + 1], shade[i + 2], shade[i + 3]);
     f.set('sun', this.sun, world.water.driftMix);
     f.set('sunLight', this.sunLight, world.water.seaLevel);
     f.set('grid', world.water.size, world.sand.size, 1, this.index);

@@ -169,7 +169,7 @@ export async function createCloudRenderer(canvas){
 
   let lobes,measureState,points,lastWrite;const forms=new Map();
   let formKey='',fieldKey='',lightKey='',previous='',offset,sequence=0,size='';
-  function draw(options={},camera,time=0,{quality=1,accumulate=true,history=.88,pano:panoMode=false}={}){
+  function draw(options={},camera,time=0,{quality=1,accumulate=true,history=.88,pano:panoMode=false,scissor=null,scale=1}={}){
     const s=scene(options);
     const {cloud,seed,erosion,density,elevation,bearing,wind,scattering,rays,haze,exposure}=s;
     const {span,center,extinction,kind}=clouds[cloud];
@@ -218,14 +218,22 @@ export async function createCloudRenderer(canvas){
     previous=id;
     const write=targets[sequence%2],read=targets[1-sequence%2];
     gl.viewport(0,0,w,h);
+    if(panoMode){
+      // Clear air around the formation, then only its part of the panorama is traced.
+      if(sequence===0)for(const t of targets){gl.bindFramebuffer(F,t.fb);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}
+      if(scissor){gl.enable(gl.SCISSOR_TEST);gl.scissor(...scissor);}
+    }
     bind(4,T,read.tex);
     gl.bindFramebuffer(F,write.fb);
-    integrate({pano:panoMode?1:0,earthR:0,shadowSoft:.2,shadowRamp:1,shadowTint:[1,1,1],matte:0,...lamp,...common,resolution:[w,h],angles:[yaw,pitch],eye:position,fov:fov*rad,
+    integrate({pano:panoMode?1:0,earthR:0,shadowSoft:.2,shadowRamp:1,shadowTint:[1,1,1],matte:0,...lamp,...common,
+      // A formation drawn at `scale` times its size: the eye stands 1 / scale as far off, in a world 1 / scale as large.
+      panoScale:scale,...(panoMode&&lamp.earthR?{earthR:lamp.earthR/scale}:{}),resolution:[w,h],angles:[yaw,pitch],eye:position,fov:fov*rad,
       subpixel:[(sequence*.754877666+.5)%1-.5,(sequence*.56984029+.5)%1-.5],
       sequence:(sequence*.61803398875)%1,blend:Math.min(history,sequence/(sequence+1)),
       quality,roll,flow:[s.shear,s.lift,s.swirl],diagnostic:s.pass,reveal:s.reveal,cutPlane:s.slice,
       seconds:time*wind,scattering,rays,haze:haze*lamp.mist,exposure});
     triangle();
+    gl.disable(gl.SCISSOR_TEST);
     measureState={...common,cutPlane:s.slice,diagnostic:s.pass};
     if(s.pass>=5){
       points??=makeSamples(gl,make,program,header,shared);
@@ -234,7 +242,7 @@ export async function createCloudRenderer(canvas){
     }
     gl.bindFramebuffer(F,null);
     bind(4,T,write.tex);
-    gl.generateMipmap(T);
+    if(!panoMode)gl.generateMipmap(T);
     lastWrite=write;
     if(panoMode){sequence++;return canvas;}
     const plane=2*Math.tan(fov*rad*.5);
@@ -302,9 +310,84 @@ void main(){frag=textureLod(source,gl_FragCoord.xy/resolution,0.);}`,'Copy');
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindFramebuffer(F,null);
   }
+  // The part of the panorama a formation can reach, as a scissor box; null for all of it (the eye stands below the
+  // formation, the formation is a deck without end, or it lies across the seam of the bearing).
+  function panoBox(it){
+    const w=canvas.width,h=canvas.height,{span,center,kind}=clouds[it.options.cloud]??{};
+    if(!span||kind===5||kind===7)return null;
+    const [ex,ey,ez]=it.camera.position,hx=span[0]*.6,hz=span[2]*.6,y0=center-span[1]*.6,y1=center+span[1]*.6;
+    if(Math.abs(ex)<hx&&Math.abs(ez)<hz)return null;
+    const mid=Math.atan2(-ex,-ez),turn=2*Math.PI;
+    let a0=0,a1=0,e0=Infinity;
+    for(const x of [-hx,hx])for(const z of [-hz,hz]){
+      let a=Math.atan2(x-ex,z-ez)-mid;
+      a-=turn*Math.round(a/turn);
+      a0=Math.min(a0,a);a1=Math.max(a1,a);
+      e0=Math.min(e0,Math.atan2(y0-ey,Math.hypot(x-ex,z-ez)));
+    }
+    const e1=Math.atan2(y1-ey,Math.hypot(Math.max(Math.abs(ex)-hx,0),Math.max(Math.abs(ez)-hz,0)));
+    if(e1<=0)return [0,0,1,1];
+    const u0=(mid+a0)/turn+.5,u1=(mid+a1)/turn+.5;
+    if(u0<0||u1>1)return null;
+    const v=e=>Math.sqrt(Math.min(1,Math.max(0,e)/(Math.PI/2)));
+    const x0=Math.max(0,Math.floor(u0*w)-2),x1=Math.min(w,Math.ceil(u1*w)+2);
+    const r0=Math.max(0,Math.floor(v(e0)*h)-2),r1=Math.min(h,Math.ceil(v(e1)*h)+2);
+    return [x0,r0,x1-x0,r1-r0];
+  }
+  // Shadows of the formations on the ground: an n x n map around the eye, 0 = sunlit, 255 = in full shade, for the
+  // panorama as it stands, with `sun` the direction to the light. A cell at c in -1..1 lies c / |c| * r km from the
+  // eye (x, z), r = near * ((1 + reach / near) ^ |c| - 1): fine close by, coarse far out. From each cell a ray goes
+  // to the light; where the panorama shows cloud in the direction of a point on it, at the distance of that point,
+  // the cell is in shade.
+  const shade=program(header+`
+precision highp float;
+uniform highp sampler2D source;
+uniform vec2 resolution;
+uniform vec3 sun;
+uniform vec2 range;
+out vec4 frag;
+void main(){
+  vec2 c=gl_FragCoord.xy/resolution*2.-1.;
+  float s=length(c),r=range.x*(pow(1.+range.y/range.x,min(s,1.))-1.);
+  vec3 p=vec3(c.x,0.,c.y)/max(s,1e-5)*r;
+  float sy=max(sun.y,.02),dark=0.;
+  for(int i=0;i<32;i++){
+    float height=.25+float(i)*.34;
+    vec3 q=p+sun*(height/sy);
+    float d=length(q);
+    if(d>140.)break;
+    vec3 dir=q/d;
+    if(dir.y<=0.)continue;
+    vec4 t=textureLod(source,vec2(atan(dir.x,dir.z)/6.283185307+.5,sqrt(asin(min(dir.y,1.))/1.570796327)),0.);
+    float far=t.b*128./max(t.a,.004);
+    dark=max(dark,t.a*(1.-smoothstep(.2,.45,abs(far-d)/d)));
+  }
+  frag=vec4(dark);
+}`,'Shade');
+  let shadeTarget=null,shadeSize=0;
+  function panoShadow(sun,n=32,near=.15,reach=40){
+    if(shadeSize!==n){
+      const fb=make('Framebuffer'),tex=texture(7,T,false);
+      gl.texImage2D(T,0,gl.RGBA8,n,n,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+      gl.bindFramebuffer(F,fb);
+      gl.framebufferTexture2D(F,gl.COLOR_ATTACHMENT0,T,tex,0);
+      shadeTarget=fb;shadeSize=n;
+    }
+    bind(6,T,acc[cur].tex);
+    gl.bindFramebuffer(F,shadeTarget);
+    gl.viewport(0,0,n,n);
+    shade({source:6,resolution:[n,n],sun,range:[near,reach]});
+    triangle();
+    const rgba=new Uint8Array(n*n*4),out=new Uint8Array(n*n);
+    gl.readPixels(0,0,n,n,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.bindFramebuffer(F,null);
+    for(let i=0;i<out.length;i++)out[i]=rgba[i*4];
+    return out;
+  }
   function panoAdd(it,{samples=3,time=0,quality=1}={}){
     const w=canvas.width,h=canvas.height;
-    for(let i=0;i<samples;i++)draw(it.options,it.camera,time,{quality,accumulate:i!==0,history:1,pano:true});
+    const scissor=panoBox(it);
+    for(let i=0;i<samples;i++)draw(it.options,it.camera,time,{quality,accumulate:i!==0,history:1,pano:true,scissor,scale:it.scale??1});
     bind(5,T,lastWrite.tex);
     bind(6,T,acc[cur].tex);
     gl.bindFramebuffer(F,acc[1-cur].fb);
@@ -330,5 +413,5 @@ void main(){frag=textureLod(source,gl_FragCoord.xy/resolution,0.);}`,'Copy');
     gl.bindFramebuffer(F,null);
     return out;
   }
-  return {draw,still,profile,panoBegin,panoAdd,panoPresent,panoRead,dispose(){for(const release of resources.splice(0))release();}};
+  return {draw,still,profile,panoBegin,panoAdd,panoPresent,panoRead,panoShadow,dispose(){for(const release of resources.splice(0))release();}};
 }

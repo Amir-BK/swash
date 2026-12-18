@@ -6,22 +6,31 @@
  * clouds take the colour of the hour from the sky itself. It is drawn again all the time, one formation per step:
  * the clouds drift with the sky's cloud wind, billow, and turn with the light.
  *
- * URL: formations=towers|single|off (single takes cloud, seed, az, dist, lift), samples=3 (per formation and
- * round), pace=70 (milliseconds between two formations), drift=0 (still clouds, drawn again only when the light
- * moves), upload=pixels (read back and write, instead of the copy from the canvas).
+ *
+ * What stands in the sky is a weather (WEATHERS below, the Weather setting): each is a recipe that a seeded
+ * generator turns into formations with one cloud base, many far and few near, built up on one side of the sky and
+ * open on the other. After each panorama Cloud Lab also draws where the formations shade the ground (`shade`),
+ * which View hands to every material through Frame (frame_cloud).
+ *
+ * URL: formations=off|single (single takes cloud, seed, az, dist, lift, scale) or the name of a weather, which then holds
+ * against the setting; samples=3 (per formation and round), pace=40 (milliseconds between two formations),
+ * drift=0 (still clouds, drawn again only when the light moves), upload=pixels (read back and write, instead of
+ * the copy from the canvas).
  */
+import { CLOUD_SHADE } from '../Frame.ts';
 import type { Sky } from './sky.ts';
 import { FORMATIONS_SIZE } from './tables.ts';
 
 /** A formation: `az` degrees from the bearing of the light at the start, then fixed in the world; `dist` km to its centre; `lift` km above the height it was made for. */
-export interface Formation { cloud: string; seed: number; az: number; dist: number; lift?: number; density?: number; erosion?: number }
+export interface Formation { cloud: string; seed: number; az: number; dist: number; lift?: number; density?: number; erosion?: number; /** Size against the family's own (a cumulus is 11 km wide). */ scale?: number }
 
-interface Item { options: Record<string, unknown>; camera: { position: number[]; yaw: number; pitch: number; fov: number } }
+interface Item { options: Record<string, unknown>; scale: number; camera: { position: number[]; yaw: number; pitch: number; fov: number } }
 interface CloudRenderer {
   panoBegin(): void;
   panoAdd(item: Item, options: { samples: number; time: number }): void;
   panoPresent(): void;
   panoRead(): Uint8Array<ArrayBuffer>;
+  panoShadow(sun: number[], cells: number, near: number, reach: number): Uint8Array;
   dispose(): void;
 }
 interface CloudLab {
@@ -39,24 +48,105 @@ const REACH = 95;
  */
 const HIGH_WIND = 2;
 const LOW_WIND = 0.8;
+/** Share of the direct light that the thickest cloud takes away; the rest comes through and around it. */
+const SHADE_DEPTH = 0.88;
 
-const LAYOUTS: Record<string, Formation[]> = {
-  // Composed around the evening sun of the beach: towers in the glow, fair-weather heaps nearer, cirrus overhead.
-  towers: [
-    { cloud: 'cumulonimbus', seed: 18, az: -16, dist: 60, lift: 0.8 },
-    { cloud: 'cumulonimbus', seed: 4, az: 44, dist: 85, lift: 0.8 },
-    { cloud: 'cumulus', seed: 18, az: -60, dist: 15, lift: 1.2 },
-    { cloud: 'cumulus', seed: 7, az: -3, dist: 40, lift: 1.0 },
-    { cloud: 'cumulus', seed: 31, az: -40, dist: 48, lift: 1.0 },
-    { cloud: 'cumulus', seed: 12, az: 20, dist: 30, lift: 1.1 },
-    { cloud: 'cirrus', seed: 11, az: -32, dist: 22, lift: 6 },
-    { cloud: 'cirrus', seed: 3, az: 32, dist: 28, lift: 7 },
-    { cloud: 'lenticular', seed: 2, az: -98, dist: 20, lift: 2.5 },
-    { cloud: 'cumulus', seed: 22, az: 100, dist: 23, lift: 1.2 },
-    { cloud: 'cumulus', seed: 9, az: -135, dist: 19, lift: 1.2 },
-    { cloud: 'supercell', seed: 5, az: 172, dist: 46, lift: 0.6 },
-  ],
+/** Height of the cloud base in km: one condensation level for the heaps and towers, the others above it. */
+const ALTITUDE: Record<string, number> = { cumulus: 1.2, cumulonimbus: 1.2, supercell: 1.1, mammatus: 2, lenticular: 3, cirrus: 8 };
+/** Height of the base in a family's own model, km. */
+const OWN_BASE: Record<string, number> = { cumulus: 0.2, cumulonimbus: 1.4, supercell: 1.2, mammatus: 0.4, lenticular: 0.5, cirrus: 1.5 };
+/** Few seeds per family: Cloud Lab keeps every form it has built. */
+const SEEDS: Record<string, number[]> = {
+  cumulus: [18, 7, 31, 12, 22, 9, 40, 3], cumulonimbus: [18, 4, 27], supercell: [5], mammatus: [3], lenticular: [2], cirrus: [11, 3, 8],
 };
+
+/** A group of formations of one family. Bearings are degrees from the light at the start; the weather's front lies at `front`. */
+interface Group {
+  cloud: string;
+  count: number;
+  /** Nearest and farthest centre, km. Spread evenly over the ground between, so the far ones are the many. */
+  dist: [number, number];
+  /** Smallest and largest size against the family's own. Cloud Lab's cumulus is a giant of 11 km: a fair-weather heap is a fifth of it. */
+  scale: [number, number];
+  /** Bearings: the middle and the half width of the sector. Default: all around, thinned out away from the front. */
+  sector?: [number, number];
+  density?: number;
+  /** Raggedness, Cloud Lab's erosion: its default is 1.38. */
+  erosion?: [number, number];
+}
+export interface Weather { label: string; front: number; groups: Group[] }
+
+export const WEATHERS: Record<string, Weather> = {
+  clear: { label: 'Clear', front: 0, groups: [] },
+  // Trade-wind cumulus: a field of small heaps to the horizon, a few that have grown, veils of cirrus far above.
+  fair: { label: 'Fair', front: 20, groups: [
+    { cloud: 'cumulus', count: 8, dist: [25, 88], scale: [0.35, 0.6] },
+    { cloud: 'cumulus', count: 22, dist: [50, 95], scale: [0.2, 0.4], sector: [20, 130] },
+    { cloud: 'cumulus', count: 30, dist: [9, 60], scale: [0.11, 0.26], erosion: [1.35, 1.8] },
+    // The heaps overhead: these are the ones whose shadows cross the beach.
+    { cloud: 'cumulus', count: 16, dist: [1.2, 9], scale: [0.09, 0.2], erosion: [1.4, 1.8] },
+    { cloud: 'cirrus', count: 2, dist: [30, 60], scale: [1.4, 1.8], sector: [10, 60] },
+  ] },
+  // An evening of convection: towers stand along the horizon and spread their anvils, the heaps before them have grown.
+  towers: { label: 'Towers', front: 15, groups: [
+    { cloud: 'cumulonimbus', count: 5, dist: [68, 94], scale: [0.75, 1.1], sector: [15, 75] },
+    { cloud: 'cumulus', count: 10, dist: [18, 85], scale: [0.4, 0.85], erosion: [1.2, 1.6] },
+    { cloud: 'cumulus', count: 24, dist: [50, 95], scale: [0.25, 0.5], sector: [15, 120] },
+    { cloud: 'cumulus', count: 24, dist: [9, 55], scale: [0.12, 0.28], erosion: [1.3, 1.7] },
+    { cloud: 'cumulus', count: 9, dist: [1.5, 9], scale: [0.1, 0.22], erosion: [1.3, 1.7] },
+    { cloud: 'cirrus', count: 3, dist: [30, 70], scale: [1.4, 2], sector: [15, 70] },
+  ] },
+  // A squall line comes in from the front: a storm cell close by, mammatus under its anvil, towers on its flanks,
+  // ragged scud racing ahead of it.
+  squall: { label: 'Squall', front: 35, groups: [
+    { cloud: 'supercell', count: 1, dist: [30, 33], scale: [1.4, 1.5], sector: [35, 4], density: 1.25 },
+    { cloud: 'cumulonimbus', count: 5, dist: [40, 85], scale: [0.9, 1.25], sector: [35, 70], density: 1.2 },
+    { cloud: 'mammatus', count: 1, dist: [13, 15], scale: [1.1, 1.2], sector: [35, 10] },
+    { cloud: 'cumulus', count: 12, dist: [15, 80], scale: [0.4, 0.9], erosion: [1.1, 1.4], density: 1.15 },
+    { cloud: 'cumulus', count: 22, dist: [8, 45], scale: [0.11, 0.26], erosion: [1.6, 2], density: 1.2 },
+    { cloud: 'cumulus', count: 14, dist: [1.2, 8], scale: [0.1, 0.24], erosion: [1.6, 2], density: 1.2 },
+  ] },
+};
+
+/** Small seeded generator of numbers 0..1 (mulberry32). */
+function random(seed: number): () => number {
+  let n = seed >>> 0;
+  return () => {
+    n = (n + 0x6d2b79f5) >>> 0;
+    let v = Math.imul(n ^ (n >>> 15), 1 | n);
+    v ^= v + Math.imul(v ^ (v >>> 7), 61 | v);
+    return ((v ^ (v >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The formations of a weather. The same weather and seed give the same sky. */
+export function forecast(weather: Weather, seed = 7): Formation[] {
+  const rand = random(seed);
+  const out: Formation[] = [];
+  for (const g of weather.groups) {
+    const seeds = SEEDS[g.cloud] ?? [1];
+    for (let i = 0; i < g.count; i++) {
+      // Even steps of bearing with some play, so the clouds neither line up nor bunch.
+      const u = (i + 0.2 + 0.6 * rand()) / g.count;
+      let az: number;
+      if (g.sector) az = g.sector[0] + (2 * u - 1) * g.sector[1];
+      else {
+        // All around, two in three of them within a quarter turn of the front.
+        const side = rand() < 0.67 ? 90 : 180;
+        az = weather.front + (2 * u - 1) * side;
+      }
+      const dist = Math.sqrt(g.dist[0] ** 2 + (g.dist[1] ** 2 - g.dist[0] ** 2) * rand());
+      const scale = g.scale[0] + (g.scale[1] - g.scale[0]) * rand() ** 1.5;
+      // Far clouds sink behind the curve of the Earth, which Cloud Lab's flat world does not have.
+      const lift = (ALTITUDE[g.cloud] ?? 1.2) - (OWN_BASE[g.cloud] ?? 0.3) * scale + 0.15 * (rand() - 0.5) - dist * dist / (2 * 6371);
+      const f: Formation = { cloud: g.cloud, seed: seeds[Math.floor(rand() * seeds.length)], az, dist, lift, scale };
+      if (g.density) f.density = g.density;
+      if (g.erosion) f.erosion = g.erosion[0] + (g.erosion[1] - g.erosion[0]) * rand();
+      out.push(f);
+    }
+  }
+  return out;
+}
 
 interface Placed extends Formation { x: number; z: number }
 interface Round { items: Item[]; next: number; time: number; light: number[]; started: number }
@@ -68,12 +158,21 @@ export class Formations {
   status = 'off';
   /** Panoramas finished so far. */
   rounds = 0;
+  /** Share of the light of sun or moon that reaches the ground, eased towards the last map Cloud Lab drew; layout in CLOUD_SHADE. */
+  readonly shade = new Float32Array(CLOUD_SHADE.cells ** 2).fill(1);
+  /** The weather in the sky, a key of WEATHERS, or 'single' or 'off' from the URL. */
+  weather = 'off';
+
+  private readonly shadeGoal = new Float32Array(CLOUD_SHADE.cells ** 2).fill(1);
+  private shadeTime = 0;
+  /** A weather from the URL holds against the setting. */
+  private readonly fixed: boolean = false;
 
   private renderer: CloudRenderer | null = null;
   private lab: CloudLab | null = null;
   private readonly canvas: HTMLCanvasElement | null = null;
   private readonly samples: number = 3;
-  private readonly pace: number = 70;
+  private readonly pace: number = 40;
   private readonly drifting: boolean = true;
   private copies = true;
   private placed: Placed[] | null = null;
@@ -87,13 +186,15 @@ export class Formations {
   constructor(private readonly device: GPUDevice, private readonly sky: Sky) {
     if (typeof document === 'undefined') return;
     const query = new URLSearchParams(location.search);
-    const name = query.get('formations') ?? 'towers';
-    if (name === 'off') return;
+    const name = query.get('formations');
+    if (name === 'off') { this.fixed = true; return; }
+    this.fixed = name !== null;
+    this.weather = name ?? 'towers';
     this.layout = name === 'single'
-      ? [{ cloud: query.get('cloud') ?? 'cumulus', seed: Number(query.get('seed') ?? 18), az: Number(query.get('az') ?? 20), dist: Number(query.get('dist') ?? 16), lift: Number(query.get('lift') ?? 0) }]
-      : structuredClone(LAYOUTS[name] ?? LAYOUTS.towers);
+      ? [{ cloud: query.get('cloud') ?? 'cumulus', seed: Number(query.get('seed') ?? 18), az: Number(query.get('az') ?? 20), dist: Number(query.get('dist') ?? 16), lift: Number(query.get('lift') ?? 0), scale: Number(query.get('scale') ?? 1) }]
+      : forecast(WEATHERS[this.weather] ?? WEATHERS.towers);
     this.samples = Math.max(1, Number(query.get('samples') ?? 3));
-    this.pace = Math.max(16, Number(query.get('pace') ?? 70));
+    this.pace = Math.max(16, Number(query.get('pace') ?? 40));
     this.drifting = query.get('drift') !== '0';
     this.copies = query.get('upload') !== 'pixels';
     this.canvas = document.createElement('canvas');
@@ -121,6 +222,14 @@ export class Formations {
     this.renderer = null;
   }
 
+  /** Another weather (a key of WEATHERS) moves in, unless the URL fixed one. */
+  setWeather(name: string): void {
+    if (this.fixed || !this.canvas || name === this.weather || !WEATHERS[name]) return;
+    this.weather = name;
+    this.layout = forecast(WEATHERS[name]);
+    this.rearrange();
+  }
+
   /** Takes up a changed `layout`, placed around the light as it stands now. */
   rearrange(): void {
     this.placed = null;
@@ -130,8 +239,13 @@ export class Formations {
 
   /** Once per frame: draws the next formation when its time has come. Costs nothing in between. */
   frame(): void {
-    if (!this.renderer || this.busy) return;
     const now = performance.now();
+    // The shadows glide from one map to the next in about a second.
+    const k = 1 - Math.exp(-Math.min(now - this.shadeTime, 500) / 900);
+    this.shadeTime = now;
+    const { shade, shadeGoal } = this;
+    for (let i = 0; i < shade.length; i++) shade[i] += (shadeGoal[i] - shade[i]) * k;
+    if (!this.renderer || this.busy) return;
     if (now - this.last < this.pace) return;
     this.last = now;
     try {
@@ -176,13 +290,15 @@ export class Formations {
     const items = placed
       .map((f) => ({
         dist: Math.hypot(f.x, f.z),
+        scale: f.scale ?? 1,
         // The probe light: one unit of main light in red, one of sky light in green (public/cloudlab/engine/library.mjs).
         options: {
           cloud: f.cloud, seed: f.seed, lighting: 'probe', bearing, elevation, rays: 0, haze: 0, exposure: 0,
           ...(f.density ? { density: f.density } : {}), ...(f.erosion ? { erosion: f.erosion } : {}),
         },
-        // Cloud Lab keeps the formation at its origin, so the eye stands off the other way.
-        camera: { position: [-f.x, 0.002 - (f.lift ?? 0), -f.z], yaw: 0, pitch: 0, fov: 40 },
+        // Cloud Lab keeps the formation at its origin, so the eye stands off the other way; and at its own size, so
+        // for a formation of another size the eye stands as much nearer or farther as that size asks.
+        camera: { position: [-f.x, 0.002 - (f.lift ?? 0), -f.z].map((v) => v / (f.scale ?? 1)), yaw: 0, pitch: 0, fov: 40 },
       }))
       .sort((p, q) => q.dist - p.dist);
     renderer.panoBegin();
@@ -205,6 +321,9 @@ export class Formations {
     if (round.next < round.items.length) return;
     this.round = null;
     this.busy = true;
+    // Where the formations stand between the ground and the light that casts the shadows.
+    const dark = renderer.panoShadow([...this.sky.key.direction], CLOUD_SHADE.cells, CLOUD_SHADE.near, CLOUD_SHADE.reach);
+    for (let i = 0; i < dark.length; i++) this.shadeGoal[i] = 1 - SHADE_DEPTH * dark[i] / 255;
     void this.upload(renderer).then(() => {
       this.drawn = round.light;
       this.rounds++;

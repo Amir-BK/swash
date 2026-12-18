@@ -103,7 +103,7 @@ const FRAGMENT = /* wgsl */ `fn orb_fragment(scene: texture_2d<f32>, sceneDepth:
   let scatter = frame_water().w * (1.0 + 6.0 * wave.y);
   let sigma = absorb + vec3f(scatter);
   let trans = exp(-sigma * chord);
-  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise);
+  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise) * frame_cloud(p);
   let source = (E * vis * max(sun.y, 0.0) * 0.07 + sky * 0.08) * mix(frame_scatter().rgb, vec3f(0.9), 0.5 * wave.y);
   let volume = scatter * source * (1.0 - trans) / sigma;
   // The sun seen through it: a bright spot on the far side, as a ball lens focusses it.

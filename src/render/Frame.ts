@@ -41,10 +41,19 @@ const LAYOUT = {
   underBed: 1,     // rgb reflectance of the bed
   fire: 1,         // a campfire (world/camp): xyz middle of its flames, the light's source; w reach of its light in metres
   fireLight: 1,    // rgb illuminance at 1 m from it, 0 where none burns; w height of the flames in metres
+  cloud: 256,      // shadows of the cloud formations on the ground, see CLOUD_SHADE below and frame_cloud()
   mood: 1,         // x flames 0..1, y fireflies 0..1, z glow of the plankton 0..1, w radiance a dim ground has in the sky's light now (see world/camp)
 } as const;
 
 export type FrameSlot = keyof typeof LAYOUT;
+
+/**
+ * The map of cloud shadows in the `cloud` slots: `cells` x `cells` shares of the sunlight that reach the ground, four
+ * to a slot, row by row. A cell at c in -1..1 lies c / |c| * r km from the eye along x and z, with
+ * r = near * ((1 + reach / near) ^ |c| - 1): fine close by, coarse far out. Cloud Lab draws it (panoShadow in
+ * public/cloudlab/engine/index.mjs, by the same formula).
+ */
+export const CLOUD_SHADE = { cells: 32, near: 0.15, reach: 40 } as const;
 
 const OFFSET = {} as Record<FrameSlot, number>;
 let total = 0;
@@ -80,6 +89,25 @@ export class Frame {
   return max(${at(o)}.rgb + ${at(o + 1)}.rgb * n.y + ${at(o + 2)}.rgb * n.z + ${at(o + 3)}.rgb * n.x
     + ${at(o + 4)}.rgb * n.x * n.y + ${at(o + 5)}.rgb * n.y * n.z + ${at(o + 6)}.rgb * (3.0 * n.z * n.z - 1.0)
     + ${at(o + 7)}.rgb * n.x * n.z + ${at(o + 8)}.rgb * (n.x * n.x - n.y * n.y), vec3f(0.0));
+}`;
+    }
+    if (name === 'cloud') {
+      const { cells, near, reach } = CLOUD_SHADE;
+      return `fn frame_cloud_cell(x: i32, y: i32) -> f32 {
+  let i = clamp(y, 0, ${cells - 1}) * ${cells} + clamp(x, 0, ${cells - 1});
+  return ${at(`${o} + i / 4`)}[i % 4];
+}
+// Share of the light of sun or moon that the cloud formations let through to the world position p.
+fn frame_cloud(p: vec3f) -> f32 {
+  let q = (p.xz - ${at(OFFSET.eye)}.xz) / 1000.0;
+  let r = length(q);
+  let s = min(log(1.0 + r / ${near}) / ${Math.log(1 + reach / near)}, 1.0);
+  let g = (q / max(r, 1e-6) * s * 0.5 + 0.5) * ${cells}.0 - 0.5;
+  let c = floor(g);
+  let f = g - c;
+  let x = i32(c.x);
+  let y = i32(c.y);
+  return mix(mix(frame_cloud_cell(x, y), frame_cloud_cell(x + 1, y), f.x), mix(frame_cloud_cell(x, y + 1), frame_cloud_cell(x + 1, y + 1), f.x), f.y);
 }`;
     }
     if (name === 'swellWave' || name === 'swellAmp') return `fn frame_${name}(i: i32) -> vec4f { return ${at(`${o} + i`)}; }`;

@@ -188,7 +188,7 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   // The water's own shadow takes the sun away, the ground below keeps the light of the sky.
   var shade = 1.0;
   if (dist < 80.0 && s.k > 0.0) { shade = mix(1.0, water_shade(surf, smp, w, s.level, sun), s.k); }
-  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise) * shade;
+  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise) * shade * frame_cloud(p);
   let shadeGround = mix(0.37, 1.0, shade);
 
   // The draining film on the sand already mirrors the sky; here it also gets to see the stones.

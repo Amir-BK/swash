@@ -69,7 +69,7 @@ fn flora_light(shadowMap: texture_depth_2d_array, skyMap: texture_2d<f32>, smp: 
   let N = s.normal;
   let nl = dot(N, sun);
   let towards = select(-N, N, nl >= 0.0 || !leaf);
-  let vis = flora_shadow(shadowMap, p, towards, s.beyond) * smoothstep(-0.03, 0.06, sun.y) * s.crown;
+  let vis = flora_shadow(shadowMap, p, towards, s.beyond) * smoothstep(-0.03, 0.06, sun.y) * s.crown * frame_cloud(p);
   let direct = E * vis;
   var c = (s.albedo * max(nl, 0.0) + s.transmit * max(-nl, 0.0)) / FLORA_PI * direct;
   // Looking towards the sun through the leaves: they glow, light scattered on through the blade.

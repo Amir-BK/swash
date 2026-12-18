@@ -9,10 +9,13 @@ A beach in real time in the browser. Ocean, surf and sand are simulated on the G
 
 ## This fork: Lonely Island
 
-A local fork of [Swash](https://github.com/Zicore/swash) with volumetric cloud formations from [Cloud Lab](https://github.com/lovisdotio/cloud-lab) in the sky: towers, heaps and cirrus that take their light from Swash's own atmosphere, fade into its haze, drift with its cloud wind and show in the sea's reflections. They take the place of Swash's low cumulus (the lagoon's); its thin cirrus stays and draws behind them.
+A local fork of [Swash](https://github.com/Zicore/swash) with weather: volumetric cloud formations from [Cloud Lab](https://github.com/lovisdotio/cloud-lab) fill the sky as fields of small heaps, grown ones, towers on the horizon and cirrus above. They take their light from Swash's own atmosphere, fade into its haze, drift with its cloud wind, show in the sea's reflections and cast their shadows on sand, sea, stones and plants. They take the place of Swash's low cumulus (the lagoon's); its thin cirrus stays and draws behind them.
 
 - Code: `src/render/sky/formations.ts` (what stands where, and the drawing loop), `sky_formations` in `src/shaders/sky.wgsl`, the engine in `public/cloudlab`.
-- URL: `formations=off` for Swash's own sky, `formations=single&cloud=cumulonimbus&seed=4&az=20&dist=40&lift=1` for one formation; more in `formations.ts`.
+- Weather: the Weather setting in the Light group (Clear, Fair, Towers, Squall), also set by the moods. The recipes are `WEATHERS` in `formations.ts`.
+- Shadows: after each panorama Cloud Lab draws a 32 x 32 map of where the formations stand between the ground and the sun or moon, fine close by and coarse out to 40 km; it travels in the frame uniforms (`frame_cloud` in `src/render/Frame.ts`), so every material reads it without a texture of its own. Spray is not shaded.
+- Not there: the formations do not change the light of the sky itself, so under a squall the ground only loses the sun; and there is no overcast and no rain.
+- URL: `formations=off` for Swash's own sky, `formations=squall` (or another weather) to hold one against the setting, `formations=single&cloud=cumulonimbus&seed=4&az=20&dist=40&lift=1&scale=1` for one formation; more in `formations.ts`.
 - Console: `swash.app.view.formations` has `status`, `layout` and `rearrange()`.
 - On this machine node runs only in the dev container: `.\Dev-Container.ps1 npx vite build --configLoader native` builds into `dist/` (the loader option because the container's `node_modules` is read-only), `.\Dev-Container.ps1 npm run check` type checks, and `python tools/serve-dist.py` serves the build at http://127.0.0.1:5180/.
 - Not updated: the sky lab (`lab/sky`) still draws Swash's sky without formations.

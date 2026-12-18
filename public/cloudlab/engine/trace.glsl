@@ -16,6 +16,7 @@ uniform float matte;
 // elevation) and writes the cloud alone: r sun response, g sky and ground response, b distance in units of
 // 128 km times opacity, a transmittance.
 uniform float pano;
+uniform float panoScale;
 
 out vec4 frag;
 
@@ -371,7 +372,7 @@ void main(){
     vec2 edge=gl_FragCoord.xy/resolution-.5;
     color=film(rad*(1.-.47*dot(edge,edge)));
     if(matte>0.)color=vec3(1.-transmittance,clamp(hitDepth/40.,0.,1.),0.);
-    if(pano>0.)color=vec3(sqrt(clamp(rad.rg/vec2(6.,1.5),0.,1.)),clamp((1.-transmittance)*hitDepth/128.,0.,1.));
+    if(pano>0.)color=vec3(sqrt(clamp(rad.rg/vec2(6.,1.5),0.,1.)),clamp((1.-transmittance)*hitDepth*panoScale/128.,0.,1.));
   }
   if(diagnostic>0&&reveal>0.&&reveal<1.&&abs(edgeX)<1.)color=vec3(1.);
   vec4 old=textureLod(history,gl_FragCoord.xy/resolution,0.);
