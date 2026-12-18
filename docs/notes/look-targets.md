@@ -196,6 +196,16 @@ Drying at one point, relative to the same sand before the wave: under water 0.43
 | In thick foam | dark pits with a bright rim and shaded core; in shadow blue with light rims |
 | At stones | collar of foam, tails of 0.5-1.5 m in the backwash (e) |
 
+### 5.1 From foam density to visible cover
+
+Follow the same patch from the roller into the backwash. The fresh crest has bright mounds. Between them there are thinner bubble rafts. Water shows first in the centres of cells, then through breaks in their walls. The last clusters sit on wet sand. Compare [a retreating wave](https://commons.wikimedia.org/wiki/File:Bubble_Universe.jpg) with [a close view at Karekare](https://commons.wikimedia.org/wiki/File:Bubbles_in_sea_foam_on_Karekare_beach.jpg). [Callaghan et al.](https://journals.ametsoc.org/view/journals/phoc/43/6/jpo-d-12-0148.1.xml) describe the effect of replenishment by bubbles rising from below on foam lifetime.
+
+[Houdini Whitewater](https://www.sidefx.com/docs/houdini/fluid/sopwhitewater) pushes particles apart to open cells. [World of Warships](https://media.gdcvault.com/gdc2018/presentations/Kryachko_Yury_SeaUpToHorizon.pdf#page=88) resolves a density field into detailed cover and relief. Swash packs groups of openings once at load time and carries their pattern in two overlapping phases of the foam drift. The same thickness field controls displacement, exposed bubbles, coverage and self-shadow. When openings get smaller than a pixel, the shader averages the bubble response over the unresolved variation.
+
+The density in the solver measures the amount of foam. In `foam_profile`, extra foam builds up on ridges faster than it fills gaps. At density 1 over water at least 5 cm deep, the mean and standard deviation of the thickness parameter are about 0.86 and 0.54. For a standard normal lace field this gives about 68% fine foam on average, with bubbles still visible in the gaps. This is a shader calibration for `foam_fine`, before bubble walls, lighting and perspective.
+
+Water shows through a single layer of bubbles even when they cover the whole surface ([Whitlock et al., 1982](https://web.gps.caltech.edu/~vijay/Papers/BRDF/whitlock-etal-82.pdf)). In `foam_scatter`, the fine foam returns a larger fraction of light with increasing optical thickness. The shader uses a two-flux approximation scaled to reach the original closed-foam brightness at five scattering lengths. It applies the same response to resolved bubbles and to the table baked for distant foam.
+
 ## 6 Sand
 
 | Quantity | Value |
@@ -297,6 +307,12 @@ Follow a short stretch of a broken wave past the rocks at the waterline. The who
 - [Haller and Catalán (2009)](https://doi.org/10.1029/2008JC005185) measured a rise in mean brightness from the roller toe to the crest. [Martins et al. (2018)](https://doi.org/10.1029/2017JC013369) tracked changes in the angle and length of individual bores. Even a nearly straight mean front has a fluctuating toe and turbulent surface ([Wang, Leng and Chanson, 2017](https://staff.civil.uq.edu.au/h.chanson/reprints/Wang_Leng_Chanson_eacm_2017.pdf)).
 - In [Crest](https://crest.readthedocs.io/en/4.15.1/user/ocean-simulation.html#foam), breaking deposits foam that persists and dissipates. [Houdini Whitewater](https://www.sidefx.com/docs/houdini/fluid/whitewater) derives spray, foam and bubbles from the liquid motion and carries particles with the flow. In Swash the shallow-water jump is only a few cells wide. Emitting everything at that step concentrates the white water at the toe and makes its supply depend on the grid. Dividing the rise there by the slope of the much wider drawn face also launches spray too fast.
 - In `src/sim/surf.wgsl`, depth and convergence across the jump drive a roller that travels at the estimated bore speed. Its strength responds over 0.12 s. The face broadens with that strength, with a nominal length of 2.7 jump heights plus 5 cm in developed surf, limited to 1.1 m. Eddies in the moving frame shape the surface and feed air into its forward slope. Foam builds towards the local capacity over 0.05 s. Spray starts on the bulges and inherits the front speed. These are visual scales for the small surf here. The solver still evolves the original water columns.
+
+### 7.4 Waves over rock
+
+Watch the split slab at (-2.6, -11) from the beach. The incoming wave should spread over its low shelf, split around the higher part, then spill down the landward side. The rim of the submerged shelf should never show up as a step in the water. A real impact can still throw up water and foam, as in [these flume observations of flow around boulders](https://onlinelibrary.wiley.com/doi/full/10.1002/esp.4870).
+
+The solver uses the top of a grounded rock as the bed. Water can cross a step once it clears that bed, as in [Chentanez and Müller, section 2.1.4](https://matthias-research.github.io/pages/publications/hfFluid.pdf). The drawn surface used to extend the surrounding water slowly through the entire rock footprint, even where the solver already had water over it. That left a hollow behind the rising wave. Only exposed rock and runoff thinner than 4 mm now use that extension. Over a wet ledge the breaking face can take up the drop in water depth, while the drop in the bed itself stays in place. The water lab's `stoneSurface` checks both a lake covering a ledge and a sheet spilling off it.
 
 ## 8 Under water
 

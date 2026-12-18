@@ -69,11 +69,12 @@ export function createFoamTextures(device: GPUDevice, options: FoamBakeOptions =
       rMin: 0.16, rMax: 0.62, rPow: 1.3, keep: 0.9, contact: 1.0, attract: 0.35, reach: 0.5, roam: 1.2,
       cluster: 0.4, clusterFreq: 9, smoothing: 0, solidOnly: 0,
     },
-    // Cells of 13 cm, holes of 5 to 38 cm.
+    // Cells of 13 cm, holes of 5 to 38 cm. Groups of holes open together over
+    // stretches of about 80 cm, leaving thicker connected rafts between them.
     lace: {
       grid: 48, size, salt: salt + 2, tile: foamConst('foam_LACE_TILE'),
       rMin: 0.20, rMax: 1.45, rPow: 2.2, keep: 1, contact: 0.97, attract: 0.1, reach: 0.3, roam: 1.2,
-      cluster: 0, clusterFreq: 8, smoothing: 12, solidOnly: 0,
+      cluster: 0.4, clusterFreq: 8, smoothing: 12, solidOnly: 0,
     },
   };
 

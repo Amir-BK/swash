@@ -29,8 +29,8 @@ const foam_LUMP: f32 = 0.0125;
 const foam_RAFT_HEIGHT: f32 = 0.0027;
 const foam_RAFT_BUBBLE: f32 = 0.0053;
 /** The lace once more at a smaller scale: how much smaller, its share of the thickness, its share of the relief. */
-const foam_CRUMB_SCALE: f32 = 6.0;
-const foam_CRUMB: f32 = 0.36;
+const foam_CRUMB_SCALE: f32 = 4.5;
+const foam_CRUMB: f32 = 0.46;
 const foam_CRUMB_RELIEF: f32 = 0.22;
 /** Footprint scale for the small bubbles, below 1 = crisper. Temporal anti-aliasing cleans up the rest. */
 const foam_SHARP: f32 = 0.55;
@@ -57,7 +57,7 @@ struct FoamInput {
   jacA: mat2x2f,       // d pos / d xz, columns are d/dx and d/dz
   jacB: mat2x2f,
   weightB: f32,        // 0 = only A, 1 = only B
-  density: f32,        // 0 none, 1 closed cover, 2 thick and fresh
+  density: f32,        // bulk amount per cell, from 0 (bare) to 2 (thick and fresh)
   densitySlope: vec2f, // d density / d xz, per metre
   depth: f32,          // water depth, metres
   dx: vec2f,           // world xz covered by one pixel step to the right and down
@@ -138,21 +138,25 @@ fn foam_phase_weight(weightB: f32, xz: vec2f, ratioA: f32, ratioB: f32) -> f32 {
 }
 
 // ------------------------------------------------------------------ density to thickness
-// T = mean(D) - contrast(D) * G. The lace value G is normally distributed, so T is too: the share
-// of closed foam, raft and open water follows from D alone, blending two phases keeps it, and a
-// pixel that covers many holes only needs mean and deviation.
-
-/** Mean thickness at density D (x) and how strongly the lace cuts into it (y). */
-fn foam_profile(D: f32, lacing: f32) -> vec2f {
-  let d = max(D, 1e-4);
-  return vec2f(1.25 * d - 0.12 + 0.3 * log(d / (d + 0.15)), mix(0.36, 0.21, smoothstep(0.55, 1.15, d)) * lacing);
+// T = mean(D) - spread(D) * G. The lace rank G is approximately normal. A pixel that
+// covers many holes can therefore recover their mean response from just two moments.
+struct FoamProfile {
+  mean: f32,
+  spread: f32,
+  slope: vec2f, // derivatives of mean and spread with respect to the simulated density
 }
 
-/** Derivative of both by D. */
-fn foam_profile_slope(D: f32, lacing: f32) -> vec2f {
-  let d = max(D, 0.02);
-  let t = clamp((d - 0.55) / 0.6, 0.0, 1.0);
-  return vec2f(1.25 + 0.045 / (d * (d + 0.15)), -0.15 * 6.0 * t * (1.0 - t) / 0.6 * lacing);
+// Bubbles pile up along cell walls and at junctions. More foam increases the variation
+// in thickness as well as the mean, so even a rich raft has thin windows between its
+// white mounds. As the raft drains, the same openings widen through the thinner links.
+fn foam_profile(D: f32, lacing: f32) -> FoamProfile {
+  let d = max(D, 1e-4);
+  let k = 1.0 / (1.0 + 0.22 * d);
+  let amount = d * k;
+  let mean = 1.25 * amount - 0.12 + 0.3 * log(d / (d + 0.15));
+  let spread = 0.28 + 0.32 * amount * lacing;
+  let slope = vec2f(1.25 * k * k + 0.045 / (d * (d + 0.15)), 0.32 * k * k * lacing);
+  return FoamProfile(mean, spread, slope);
 }
 
 fn foam_lump(D: f32) -> f32 { return foam_LUMP * smoothstep(0.35, 1.5, D); }
@@ -194,8 +198,17 @@ fn foam_level(T: f32) -> f32 {
   return 0.58 * smoothstep(0.15, 1.15, T) + 0.16 * smoothstep(1.2, 2.6, T);
 }
 
-/** How much light the fine foam between the bubbles catches: the share of the pixel it covers. Up close foam_froth resolves it into its own bubbles. */
+/** Area occupied by fine foam. Up close foam_froth resolves it into its own bubbles. */
 fn foam_fine(T: f32) -> f32 { return smoothstep(0.25, 0.95, T); }
+
+// A single layer can cover a cell and still let the water show through. Approximate
+// diffuse reflectance by the two-flux law tau / (1 + tau), as seen from below in
+// under_foam. Measure thickness from the first fine bubbles and normalise to the
+// calibrated white of a thick mound at five scattering lengths.
+fn foam_scatter(T: f32) -> f32 {
+  let tau = 3.2 * max(T - 0.25, 0.0);
+  return min(1.0, 1.2 * tau / (1.0 + tau));
+}
 
 /** 1 where the fine foam is thick enough to wall a bubble in: its window then opens into a dark cavity. Never above foam_fine. */
 fn foam_closed(T: f32) -> f32 { let f = foam_fine(T); return f * smoothstep(0.4, 0.8, f); }
@@ -269,7 +282,8 @@ fn foam_micro(h: f32, top: f32, T: f32, side: f32, order: f32, blur: f32, aa: f3
   o.film = open * part.x;
   o.dim = open * part.z;
   o.pit = open * part.y * closed;
-  o.white = fine * (1.0 - o.film - o.dim) - o.pit;
+  // Apply this before the response bake averages unresolved bubbles and holes.
+  o.white = (fine * (1.0 - o.film - o.dim) - o.pit) * foam_scatter(T);
   return o;
 }
 
@@ -435,7 +449,8 @@ fn foam_dome(tex: texture_2d<f32>, smp: sampler, p: FoamPhase, share: f32, i: Fo
   let rim = smoothstep(-wide, wide, sqrt(foam_DOME_R2) - sqrt(off));
   let long = 0.6 * sqrt(length(i.dx) * length(i.dy)) / o.radius;
   // Behind its middle the outline of the sphere counts, in front of it the circle where it meets the foam.
-  o.inside = select(smoothstep(-long, long, 1.0 - length(o.d)), rim, b < 0.0);
+  // The new dome starts submerged. Reveal it continuously as the surrounding film drains.
+  o.inside = select(smoothstep(-long, long, 1.0 - length(o.d)), rim, b < 0.0) * smoothstep(0.0, 0.35, grown);
   let q = foot + i.view * max(s, 0.0);
   o.n = normalize(vec3f(q.x, max(q.y, 0.25), q.z));
   o.h = max(q.y - foam_DOME_SINK, 0.0);
@@ -680,7 +695,7 @@ struct FoamPattern {
   ratio: f32,
   calm: f32,           // foam drawn into threads lies flat
   lacing: f32,
-  profile: vec2f,
+  profile: FoamProfile,
   T: f32,
   lace: FoamLace,
 }
@@ -694,21 +709,24 @@ fn foam_pattern(laceTex: texture_2d<f32>, smp: sampler, i: FoamInput) -> FoamPat
   if (o.apart < 0.0005) { o.wB = 0.0; }
   o.wA = 1.0 - o.wB;
   // In calm water both phases carry nearly the same pattern; the likeness keeps it from counting twice.
-  let norm = 1.0 / sqrt(o.wA * o.wA + o.wB * o.wB + 2.0 * foam_likeness(o.apart) * o.wA * o.wB);
-  // Where the drift jumps from one cell to the next there is nothing to follow: even foam instead of lace.
+  let correlation = foam_likeness(o.apart);
+  let norm = 1.0 / sqrt(o.wA * o.wA + o.wB * o.wB + 2.0 * correlation * o.wA * o.wB);
+  // Where the drift jumps across cells, transfer unresolved structure into the
+  // pixel variance. A compressed raft should keep the same average amount of water
+  // showing through as it had when its individual openings were visible.
   o.kA = o.wA * norm * (1.0 - smoothstep(5.0, 13.0, o.A.big));
   o.kB = o.wB * norm * (1.0 - smoothstep(5.0, 13.0, o.B.big));
   var lace: FoamLace;
+  lace.variance = max(1.0 - (o.kA * o.kA + o.kB * o.kB + 2.0 * correlation * o.kA * o.kB), 0.0);
   if (o.kA > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posA, i.jacA, o.A, o.kA, i); }
   if (o.kB > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posB, i.jacB, o.B, o.kB, i); }
   o.lace = lace;
   o.ratio = mix(o.A.ratio, o.B.ratio, o.wB);
   o.calm = 1.0 / (1.0 + 0.4 * max(o.ratio - 2.0, 0.0));
-  // Stranded foam loses the lace and turns into a plain sheet. Foam torn into threads keeps it:
-  // crisp threads with open water between them, never a smooth smear.
-  o.lacing = mix(0.45, 1.0, smoothstep(0.004, 0.05, i.depth));
+  // The last film drains between the clusters stranded on the sand.
+  o.lacing = mix(1.12, 1.0, smoothstep(0.004, 0.05, i.depth));
   o.profile = foam_profile(i.density, o.lacing);
-  o.T = o.profile.x - o.profile.y * lace.G;
+  o.T = o.profile.mean - o.profile.spread * lace.G;
   return o;
 }
 
@@ -720,11 +738,6 @@ fn foam_height(laceTex: texture_2d<f32>, smp: sampler, i: FoamInput) -> f32 {
   if (i.density < 0.1) { return 0.0; }
   let p = foam_pattern(laceTex, smp, i);
   return max(foam_relief(p.T, p.lace.G, foam_lump(i.density)), 0.0) * p.calm;
-}
-
-/** Slow variation inside thick foam: some areas are full of bubbles, others smooth. */
-fn foam_patches(p: vec2f) -> f32 {
-  return sin(p.x * 21.0 + 2.0 * sin(p.y * 13.0)) * sin(p.y * 24.0 + 2.2 * sin(p.x * 11.0 + 1.0));
 }
 
 fn foam_surface(
@@ -740,13 +753,13 @@ fn foam_surface(
   // ---- centimetre scale: thickness and relief
   let p = foam_pattern(laceTex, smp, i);
   let T = p.T;
-  let spread = p.profile.y * sqrt(p.lace.variance);
+  let spread = p.profile.spread * sqrt(p.lace.variance);
   o.thickness = T;
   if (T + 3.0 * spread <= 0.0) { return o; }
   let lump = foam_lump(i.density);
   o.height = foam_relief(T, p.lace.G, lump) * p.calm;
-  let by = foam_profile_slope(i.density, p.lacing);
-  let gradT = (by.x - by.y * p.lace.G) * i.densitySlope - p.profile.y * p.calm * p.lace.slope;
+  let by = p.profile.slope;
+  let gradT = (by.x - by.y * p.lace.G) * i.densitySlope - p.profile.spread * p.calm * p.lace.slope;
   o.slope = gradT * foam_relief_slope(T) - lump * p.calm * p.lace.slope;
 
   let wA = p.wA;
@@ -773,14 +786,15 @@ fn foam_surface(
   let fine = foam_fine(T);
   let grain = smoothstep(0.3 * foam_FROTH_BUBBLE, foam_FROTH_BUBBLE, px);
   let closedT = foam_closed(T);
-  var alive = 0.0;
+  // Where fine foam drains away, groups of larger bubbles stand out on the
+  // shoulders of the same holes. Use the drifting lace before its ragged edge.
+  let exposed = smoothstep(-1.0, 0.8, p.lace.coarse);
+  let alive = foam_alive(T, exposed);
 
   let macroSlope = o.slope;
 
   // ---- raft of small bubbles
   if (blur < 1.0) {
-    let patch01 = 0.5 + 0.5 * mix(foam_patches(A.pos), foam_patches(B.pos), wB);
-    alive = foam_alive(T, smoothstep(0.30, 0.95, patch01));
     let soft = 0.025 + 0.2 * blur;
     var r: FoamRaft;
     if (wA > 0.0) { r = foam_raft(raftTex, smp, A, alive, soft); }
@@ -825,7 +839,7 @@ fn foam_surface(
   // ---- large bubbles
   // They stay round when the flow draws the foam out, but strong shear tears half of them: drawn-out
   // foam carries no rows of beads.
-  let many = 0.12 * smoothstep(0.06, 0.4, T) * mix(1.0, 0.6, smoothstep(1.2, 2.6, T)) * mix(1.0, 0.5, smoothstep(3.0, 6.0, p.ratio));
+  let many = mix(0.07, 0.23, exposed) * smoothstep(0.06, 0.4, T) * mix(1.0, 0.5, smoothstep(3.0, 6.0, p.ratio));
   let solid = smoothstep(0.5, 1.0, T);
   let hazy = smoothstep(0.0035, 0.011, px);
   if (hazy < 1.0 && many > 0.0) {
@@ -900,7 +914,7 @@ fn foam_surface(
     let dir = i.sun.xz / run;
     let rise = i.sun.y / run;
     var block = 0.0;
-    let here = foam_relief(p.profile.x - p.profile.y * p.lace.coarse, p.lace.coarse, lump);
+    let here = foam_relief(p.profile.mean - p.profile.spread * p.lace.coarse, p.lace.coarse, lump);
     let texel = sqrt(length(i.dx) * length(i.dy));
     for (var k = 0; k < 2; k++) {
       let s = select(0.020, 0.055, k == 1);
@@ -910,7 +924,7 @@ fn foam_surface(
       if (p.kB > 0.0) { G += p.kB * foam_lace_tap(laceTex, smp, i.posB, i.jacB * dir * s, p.B, reach); }
       let D = max(i.density + dot(i.densitySlope, dir) * s, 0.0);
       let q = foam_profile(D, p.lacing);
-      block = max(block, smoothstep(-0.10, 0.22, (foam_relief(q.x - q.y * G, G, foam_lump(D)) - here) * p.calm / s - rise));
+      block = max(block, smoothstep(-0.10, 0.22, (foam_relief(q.mean - q.spread * G, G, foam_lump(D)) - here) * p.calm / s - rise));
     }
     // Foam is a bright scatterer, a good part of the light finds its way through the mound.
     o.shadow *= 1.0 - 0.80 * block;

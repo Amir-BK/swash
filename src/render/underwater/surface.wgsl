@@ -273,9 +273,9 @@ fn under_mirror(m: under_Medium, heights: texture_2d<f32>, caustics: texture_2d<
 struct under_Foam { light: vec3f, cover: f32 }
 
 /**
- * thickness: optical thickness of the raft, about the simulated foam density (1 = closed
- * cover, 2 = a thick carpet). Foam lets diffuse daylight through and throws the green light
- * from below back down, so it is brighter than the mirrored bed and darker than the sky.
+ * thickness: optical thickness of the raft, estimated from the simulated foam density.
+ * The cover comes from the same lace as seen from above. Foam lets diffuse daylight through and
+ * throws the green light from below back down, so it is brighter than the mirrored bed and darker than the sky.
  */
 fn under_foam(m: under_Medium, cover: f32, thickness: f32) -> under_Foam {
   let through = 1.0 / (1.0 + 3.2 * max(thickness, 0.0));

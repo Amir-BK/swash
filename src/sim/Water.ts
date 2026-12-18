@@ -84,7 +84,7 @@ export class Water {
   /** Drawn surface, rg32float (level, depth) with SURFACE_MIPS levels; fronts have faces here. */
   readonly surface: GPUTexture;
   private readonly surfaceOld: GPUTexture;
-  /** Drawn surface before the fronts get their faces; stones carry a negative depth, see surf.wgsl. */
+  /** Drawn surface before the fronts get their faces. Only exposed stone carries negative depth. */
   private readonly surfaceBase: GPUTexture;
   /** Per block of cells: highest and lowest level of its steep drops, steepest slope, facing angle. */
   private readonly fronts: GPUTexture;
@@ -424,8 +424,9 @@ export class Water {
     zones.swap();
     rollers.swap();
     // The faces, the slopes and the first mip; the other mips from there.
-    k.faces.dispatch(post, this.bind(k.faces, `a${par(zones)}`, () => ({
-      P: this.params[0], base: this.surfaceBase, zone: zones.read, roller: rollers.read, surfOut: this.surfaceLevels[0], slopeOut: this.slope,
+    k.faces.dispatch(post, this.bind(k.faces, `a${par(zones)}${par(state)}${sand.label}`, () => ({
+      P: this.params[0], S: state.read, sandHeight: sand, base: this.surfaceBase, zone: zones.read, roller: rollers.read,
+      surfOut: this.surfaceLevels[0], slopeOut: this.slope,
       mipOut: this.surfaceLevels[1], linearClamp: this.sampler,
     })), n, n);
     // Break over the face just reconstructed, before the next step advects the foam away.

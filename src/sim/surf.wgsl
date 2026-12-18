@@ -2,7 +2,7 @@
 // coordinates and the surface that gets rendered.
 //
 // The drawn surface takes four steps. compose smooths the solver's level lightly and hangs a
-// membrane under stones. The solver captures a bore as a step one or two cells wide, a wall of
+// membrane inside exposed stones. The solver captures a bore as a step one or two cells wide, a wall of
 // glass: compose also notes the steep drops per block of cells, spread finds the fronts among them
 // and marks where their faces go, and faces cuts the high side of each front back into a face whose
 // width follows its height. On breaking waves a turbulent roller travels with the jump. faces
@@ -44,6 +44,7 @@
 @group(0) @binding(31) var roller: texture_2d<f32>;
 
 const DRY = 0.0004;
+const STONE_FILM = 0.004;
 // Cells per block of the raft velocity; set per quality so that a block is about 37 cm.
 override RAFT_BLOCK: u32 = 8u;
 
@@ -171,7 +172,8 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   // carried by the flow. Inside solids everything continues what is around them, so foam
   // and wetness reach the contact line.
   let ground = textureSampleLevel(sandHeight, linearClamp, uv, 0.0).x;
-  let solid = h < DRY && C.w > ground + 0.015;
+  let raw = textureLoad(base, i, 0).xy;
+  let solid = raw.y < 0.0;
   var around = vec4f(0.0);
   var line = 0.0;
   for (var y = -1; y <= 1; y++) {
@@ -185,11 +187,9 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
     f = vec4f(around.xyz / around.w, line);
   } else {
     // Surface before the faces: the water climbs as high as the solver has it.
-    let raw = textureLoad(base, i, 0).xy;
-    let depth = select(raw.y, -1.0 - raw.y, raw.y < 0.0);
     let climb = min(speed * speed / (2.0 * P.g) * 2.0 + 0.35 * slam + 0.15 * breaking, 0.7);
     f.w = max(mix(textureLoad(foam0, i, 0).w, line, 0.2) - 0.004 * dt, ground);
-    if (depth > 0.004) { f.w = max(f.w, raw.x + climb); }
+    if (raw.y > 0.004) { f.w = max(f.w, raw.x + climb); }
   }
   if (P.reset != 0u) { f.w = ground; }
   textureStore(foam1, i, f);
@@ -257,19 +257,24 @@ fn raft(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: 
   textureStore(raftOut, b, vec4f(r, 0.0));
 }
 
-// Surface for rendering, before the fronts get their faces. Wet cells are lightly smoothed, dry
-// cells next to water extend it into steep banks. Under stones the surface continues as a membrane
-// hung from the water around them: the old membrane relaxes a little every frame, so it neither
-// tears nor jumps at the contact line. Stones are marked by a negative depth, -1 - depth.
+// The solver raises the bed to the top of a grounded stone. A wave over that bed is
+// still open water, including its level, breaking front and foam. Only an exposed
+// part of the stone interrupts it. Leave a draining film to the wet rock material.
 fn on_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
   return s.w > textureSampleLevel(sandHeight, linearClamp, (vec2f(j) + 0.5) / size, 0.0).x + 0.015;
 }
 
+fn exposed_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
+  return s.x < STONE_FILM && on_stone(s, j, size);
+}
+
+// Wet cells are lightly smoothed, dry cells next to water extend it into steep banks.
+// Inside exposed stone a membrane continues the water at the contact line. It relaxes
+// a little each frame and carries negative depth (-1 - depth) to stop the front there.
 fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
   let edge = vec2i(size) - 1;
   let C = at(i);
-  let sand = textureSampleLevel(sandHeight, linearClamp, (vec2f(i) + 0.5) / size, 0.0).x;
-  let solid = C.w > sand + 0.015;
+  let solid = exposed_stone(C, i, size);
 
   if (C.x > DRY && !solid) {
     var z = 0.0;
@@ -279,14 +284,19 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
       for (var x = -1; x <= 1; x++) {
         let j = i + vec2i(x, y);
         let s = at(j);
-        // Water running down a stone is not part of this surface.
-        if (s.x > DRY && !(s.w > C.w + 0.015 && on_stone(s, j, size))) {
+        if (s.x > DRY && !exposed_stone(s, j, size)) {
           let k = f32((2 - abs(x)) * (2 - abs(y)));
           z += k * (s.x + s.w + textureLoad(load, clamp(j, vec2i(0), edge), 0).x);
           h += k * s.x;
           w += k;
         }
       }
+    }
+    // At a ledge the neighbouring water can be much deeper and lower. Smooth
+    // the level, but measure the sheet from the actual lip of the stone.
+    if (on_stone(C, i, size)) {
+      let sheet = max(z / w - C.w, STONE_FILM);
+      return vec2f(C.w + sheet, sheet);
     }
     return vec2f(z / w, h / w);
   }
@@ -313,7 +323,7 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     for (var k = 0; k < 8; k++) {
       let j = i + ring[k] * r;
       let s = at(j);
-      if (s.x > 0.002 && !on_stone(s, j, size)) {
+      if (s.x > 0.002 && !exposed_stone(s, j, size)) {
         z += s.x + s.w;
         h += s.x;
         w += 1.0;
@@ -321,6 +331,7 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     }
     if (w > 0.5) { break; }
   }
+  let sand = textureSampleLevel(sandHeight, linearClamp, (vec2f(i) + 0.5) / size, 0.0).x;
   if (w < 0.5) { return vec2f(sand, 0.0); }
   z /= w;
   h /= w;
@@ -423,7 +434,7 @@ var<workgroup> front_dir: array<atomic<i32>, 8>;
 struct FrontSum { high: f32, low: f32, steep: f32, dir: vec2f }
 
 // Two neighbouring cells (level, depth) along an axis. Only a steep drop from water counts: dry
-// sand rising out of still water is no front, and stones (negative depth) never are.
+// sand rising out of still water is no front, and exposed rocks (negative depth) never are.
 fn front_pair(s: ptr<function, FrontSum>, a: vec2f, b: vec2f, axis: vec2f, dx: f32) {
   if (min(a.y, b.y) < 0.0) { return; }
   let d = b.x - a.x;
@@ -439,7 +450,7 @@ fn front_pair(s: ptr<function, FrontSum>, a: vec2f, b: vec2f, axis: vec2f, dx: f
 // step between the two.
 fn compose_guess(j: vec2i, size: vec2f) -> vec2f {
   let s = at(j);
-  if (on_stone(s, j, size)) { return vec2f(s.w, -1.0); }
+  if (exposed_stone(s, j, size)) { return vec2f(s.w, -1.0); }
   if (s.x <= DRY) { return vec2f(s.w, 0.0); }
   return vec2f(s.x + s.w + textureLoad(load, j, 0).x, s.x);
 }
@@ -668,11 +679,11 @@ fn front_face(i: vec2i, size: vec2f) -> vec4f {
   // grows a little gets a little more, never a whole tap at once.
   let gap = max(1.2 * P.dx, width / f32(FRONT_TAPS));
   let taps = min(i32(ceil(width / gap)), FRONT_TAPS);
-  var sum = 0.0;
+  var sum = vec2f(0.0);
   var body = 0.0;
   var overturn = 0.0;
   var done = 0.0;
-  var held = c.x;
+  var held = c;
   for (var k = 0; k < taps; k++) {
     let near = f32(k) * gap;
     let far = min(near + gap, width);
@@ -680,26 +691,32 @@ fn front_face(i: vec2i, size: vec2f) -> vec4f {
     // Through a stone the level in front of it holds. Stones carry depth -1 - depth, so the filtered
     // depth tells how much of the tap lies in one, and the hold fades in at its rim instead of
     // switching from one frame to the next.
-    let level = mix(q.x, held, clamp(-q.y, 0.0, 1.0));
+    let next = mix(vec2f(q.x, max(q.y, 0.0)), held, clamp(-q.y, 0.0, 1.0));
     // Each drop carries a bell-shaped roller from toe to crest. Air is drawn in on
     // its forward side, before the water rises to the crest. Flat water gives zero.
     let t = near / width;
-    let bell = (held - level) * (16.0 * t * t * (1.0 - t) * (1.0 - t));
+    let bell = (held.x - next.x) * (16.0 * t * t * (1.0 - t) * (1.0 - t));
     body += bell;
     overturn += bell * 2.0 * (1.0 - t);
-    held = level;
+    held = next;
     let reached = mix(front_profile(far / width), smoothstep(0.0, width, far), 0.35 * strength);
     sum += (reached - done) * held;
     done = reached;
   }
   // Cut back the high side with a soft start. Only the aerated body can bulge above
   // it, where the same turnover feeds fresh foam and throws off spray.
-  let drop = c.x - sum;
+  // A sheet spilling off a rock falls even as the water deepens. Only the
+  // drop in water depth is available to shape a bore over that ledge. Keep
+  // the full fall above for the air entrained where the sheet hits the pool.
+  let stone = on_stone(at(i), i, size);
+  let fall = c.x - sum.x;
+  let drop = select(fall, min(fall, c.y - sum.y), stone);
   let cut = select(0.0, select(drop - 0.005, drop * drop / 0.02, drop < 0.01), drop > 0.0) * zn.w * sure;
   let core = strength * clamp(body / max(height, 0.05), 0.0, 1.0);
   let lift = core * min(height, 0.45) * (0.13 + 0.32 * boil);
   let intensity = strength * clamp(overturn / max(height, 0.05), 0.0, 1.0) * (1.0 + 0.8 * boil);
-  return vec4f(c.x - cut + lift, max(c.y - cut + lift, 0.0), intensity, select(0.0, length(roll.xy), strength > 0.005));
+  let shift = select(lift - cut, max(lift - cut, STONE_FILM - c.y), stone);
+  return vec4f(c.x + shift, max(c.y + shift, 0.0), intensity, select(0.0, length(roll.xy), strength > 0.005));
 }
 
 // Level of a coarser texel: it follows the wet part, so beaches do not pull the water up along

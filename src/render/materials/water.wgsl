@@ -76,19 +76,8 @@ fn foam_lift(foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<
             + textureSampleLevel(foamTex, smp, uv + vec2f(-r, r), 0.0).x + textureSampleLevel(foamTex, smp, uv + vec2f(r, r), 0.0).x;
     i.density = mix(i.density, 0.25 * box * domain_mask(xz), smoothstep(1.0, 2.0, cells));
   }
-  if (i.density < 0.1) { return 0.0; }
-  let a = foam_strain(i.jacA);
-  let b = foam_strain(i.jacB);
-  let w = foam_phase_weight(i.weightB, xz, a.ratio, b.ratio);
-  let norm = 1.0 / sqrt(w * w + (1.0 - w) * (1.0 - w));
-  var o: FoamLace;
-  if (w < 1.0) { foam_lace_add(&o, lace, foamSmp, i.posA, i.jacA, a, (1.0 - w) * norm, i); }
-  if (w > 0.0) { foam_lace_add(&o, lace, foamSmp, i.posB, i.jacB, b, w * norm, i); }
-  let stretched = mix(a.ratio, b.ratio, w);
-  let lacing = mix(0.45, 1.0, smoothstep(0.004, 0.05, depth));
-  let profile = foam_profile(i.density, lacing);
-  let calm = 1.0 / (1.0 + 0.3 * max(stretched - 2.0, 0.0));
-  return max(foam_relief(profile.x - profile.y * o.G, o.G, foam_lump(i.density)) * calm, 0.0) * smoothstep(0.1, 0.3, i.density) * keep;
+  // Use the same advected openings for displacement and shading.
+  return foam_height(lace, foamSmp, i) * smoothstep(0.1, 0.3, i.density) * keep;
 }
 
 // The drawn surface (level, depth) as the mesh can carry it. A step narrower than the distance
