@@ -1573,8 +1573,8 @@ const foam_LUMP: f32 = 0.0125;
 const foam_RAFT_HEIGHT: f32 = 0.0027;
 const foam_RAFT_BUBBLE: f32 = 0.0053;
 /** The lace once more at a smaller scale: how much smaller, its share of the thickness, its share of the relief. */
-const foam_CRUMB_SCALE: f32 = 6.0;
-const foam_CRUMB: f32 = 0.36;
+const foam_CRUMB_SCALE: f32 = 4.5;
+const foam_CRUMB: f32 = 0.46;
 const foam_CRUMB_RELIEF: f32 = 0.22;
 /** Footprint scale for the small bubbles, below 1 = crisper. Temporal anti-aliasing cleans up the rest. */
 const foam_SHARP: f32 = 0.55;
@@ -1601,7 +1601,7 @@ struct FoamInput {
   jacA: mat2x2f,       // d pos / d xz, columns are d/dx and d/dz
   jacB: mat2x2f,
   weightB: f32,        // 0 = only A, 1 = only B
-  density: f32,        // 0 none, 1 closed cover, 2 thick and fresh
+  density: f32,        // bulk amount per cell, from 0 (bare) to 2 (thick and fresh)
   densitySlope: vec2f, // d density / d xz, per metre
   depth: f32,          // water depth, metres
   dx: vec2f,           // world xz covered by one pixel step to the right and down
@@ -1682,21 +1682,25 @@ fn foam_phase_weight(weightB: f32, xz: vec2f, ratioA: f32, ratioB: f32) -> f32 {
 }
 
 // ------------------------------------------------------------------ density to thickness
-// T = mean(D) - contrast(D) * G. The lace value G is normally distributed, so T is too: the share
-// of closed foam, raft and open water follows from D alone, blending two phases keeps it, and a
-// pixel that covers many holes only needs mean and deviation.
-
-/** Mean thickness at density D (x) and how strongly the lace cuts into it (y). */
-fn foam_profile(D: f32, lacing: f32) -> vec2f {
-  let d = max(D, 1e-4);
-  return vec2f(1.25 * d - 0.12 + 0.3 * log(d / (d + 0.15)), mix(0.36, 0.21, smoothstep(0.55, 1.15, d)) * lacing);
+// T = mean(D) - spread(D) * G. The lace rank G is approximately normal. A pixel that
+// covers many holes can therefore recover their mean response from just two moments.
+struct FoamProfile {
+  mean: f32,
+  spread: f32,
+  slope: vec2f, // derivatives of mean and spread with respect to the simulated density
 }
 
-/** Derivative of both by D. */
-fn foam_profile_slope(D: f32, lacing: f32) -> vec2f {
-  let d = max(D, 0.02);
-  let t = clamp((d - 0.55) / 0.6, 0.0, 1.0);
-  return vec2f(1.25 + 0.045 / (d * (d + 0.15)), -0.15 * 6.0 * t * (1.0 - t) / 0.6 * lacing);
+// Bubbles pile up along cell walls and at junctions. More foam increases the variation
+// in thickness as well as the mean, so even a rich raft has thin windows between its
+// white mounds. As the raft drains, the same openings widen through the thinner links.
+fn foam_profile(D: f32, lacing: f32) -> FoamProfile {
+  let d = max(D, 1e-4);
+  let k = 1.0 / (1.0 + 0.22 * d);
+  let amount = d * k;
+  let mean = 1.25 * amount - 0.12 + 0.3 * log(d / (d + 0.15));
+  let spread = 0.28 + 0.32 * amount * lacing;
+  let slope = vec2f(1.25 * k * k + 0.045 / (d * (d + 0.15)), 0.32 * k * k * lacing);
+  return FoamProfile(mean, spread, slope);
 }
 
 fn foam_lump(D: f32) -> f32 { return foam_LUMP * smoothstep(0.35, 1.5, D); }
@@ -1738,8 +1742,17 @@ fn foam_level(T: f32) -> f32 {
   return 0.58 * smoothstep(0.15, 1.15, T) + 0.16 * smoothstep(1.2, 2.6, T);
 }
 
-/** How much light the fine foam between the bubbles catches: the share of the pixel it covers. Up close foam_froth resolves it into its own bubbles. */
+/** Area occupied by fine foam. Up close foam_froth resolves it into its own bubbles. */
 fn foam_fine(T: f32) -> f32 { return smoothstep(0.25, 0.95, T); }
+
+// A single layer can cover a cell and still let the water show through. Approximate
+// diffuse reflectance by the two-flux law tau / (1 + tau), as seen from below in
+// under_foam. Measure thickness from the first fine bubbles and normalise to the
+// calibrated white of a thick mound at five scattering lengths.
+fn foam_scatter(T: f32) -> f32 {
+  let tau = 3.2 * max(T - 0.25, 0.0);
+  return min(1.0, 1.2 * tau / (1.0 + tau));
+}
 
 /** 1 where the fine foam is thick enough to wall a bubble in: its window then opens into a dark cavity. Never above foam_fine. */
 fn foam_closed(T: f32) -> f32 { let f = foam_fine(T); return f * smoothstep(0.4, 0.8, f); }
@@ -1813,7 +1826,8 @@ fn foam_micro(h: f32, top: f32, T: f32, side: f32, order: f32, blur: f32, aa: f3
   o.film = open * part.x;
   o.dim = open * part.z;
   o.pit = open * part.y * closed;
-  o.white = fine * (1.0 - o.film - o.dim) - o.pit;
+  // Apply this before the response bake averages unresolved bubbles and holes.
+  o.white = (fine * (1.0 - o.film - o.dim) - o.pit) * foam_scatter(T);
   return o;
 }
 
@@ -1979,7 +1993,8 @@ fn foam_dome(tex: texture_2d<f32>, smp: sampler, p: FoamPhase, share: f32, i: Fo
   let rim = smoothstep(-wide, wide, sqrt(foam_DOME_R2) - sqrt(off));
   let long = 0.6 * sqrt(length(i.dx) * length(i.dy)) / o.radius;
   // Behind its middle the outline of the sphere counts, in front of it the circle where it meets the foam.
-  o.inside = select(smoothstep(-long, long, 1.0 - length(o.d)), rim, b < 0.0);
+  // The new dome starts submerged. Reveal it continuously as the surrounding film drains.
+  o.inside = select(smoothstep(-long, long, 1.0 - length(o.d)), rim, b < 0.0) * smoothstep(0.0, 0.35, grown);
   let q = foot + i.view * max(s, 0.0);
   o.n = normalize(vec3f(q.x, max(q.y, 0.25), q.z));
   o.h = max(q.y - foam_DOME_SINK, 0.0);
@@ -2224,7 +2239,7 @@ struct FoamPattern {
   ratio: f32,
   calm: f32,           // foam drawn into threads lies flat
   lacing: f32,
-  profile: vec2f,
+  profile: FoamProfile,
   T: f32,
   lace: FoamLace,
 }
@@ -2238,21 +2253,24 @@ fn foam_pattern(laceTex: texture_2d<f32>, smp: sampler, i: FoamInput) -> FoamPat
   if (o.apart < 0.0005) { o.wB = 0.0; }
   o.wA = 1.0 - o.wB;
   // In calm water both phases carry nearly the same pattern; the likeness keeps it from counting twice.
-  let norm = 1.0 / sqrt(o.wA * o.wA + o.wB * o.wB + 2.0 * foam_likeness(o.apart) * o.wA * o.wB);
-  // Where the drift jumps from one cell to the next there is nothing to follow: even foam instead of lace.
+  let correlation = foam_likeness(o.apart);
+  let norm = 1.0 / sqrt(o.wA * o.wA + o.wB * o.wB + 2.0 * correlation * o.wA * o.wB);
+  // Where the drift jumps across cells, transfer unresolved structure into the
+  // pixel variance. A compressed raft should keep the same average amount of water
+  // showing through as it had when its individual openings were visible.
   o.kA = o.wA * norm * (1.0 - smoothstep(5.0, 13.0, o.A.big));
   o.kB = o.wB * norm * (1.0 - smoothstep(5.0, 13.0, o.B.big));
   var lace: FoamLace;
+  lace.variance = max(1.0 - (o.kA * o.kA + o.kB * o.kB + 2.0 * correlation * o.kA * o.kB), 0.0);
   if (o.kA > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posA, i.jacA, o.A, o.kA, i); }
   if (o.kB > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posB, i.jacB, o.B, o.kB, i); }
   o.lace = lace;
   o.ratio = mix(o.A.ratio, o.B.ratio, o.wB);
   o.calm = 1.0 / (1.0 + 0.4 * max(o.ratio - 2.0, 0.0));
-  // Stranded foam loses the lace and turns into a plain sheet. Foam torn into threads keeps it:
-  // crisp threads with open water between them, never a smooth smear.
-  o.lacing = mix(0.45, 1.0, smoothstep(0.004, 0.05, i.depth));
+  // The last film drains between the clusters stranded on the sand.
+  o.lacing = mix(1.12, 1.0, smoothstep(0.004, 0.05, i.depth));
   o.profile = foam_profile(i.density, o.lacing);
-  o.T = o.profile.x - o.profile.y * lace.G;
+  o.T = o.profile.mean - o.profile.spread * lace.G;
   return o;
 }
 
@@ -2264,11 +2282,6 @@ fn foam_height(laceTex: texture_2d<f32>, smp: sampler, i: FoamInput) -> f32 {
   if (i.density < 0.1) { return 0.0; }
   let p = foam_pattern(laceTex, smp, i);
   return max(foam_relief(p.T, p.lace.G, foam_lump(i.density)), 0.0) * p.calm;
-}
-
-/** Slow variation inside thick foam: some areas are full of bubbles, others smooth. */
-fn foam_patches(p: vec2f) -> f32 {
-  return sin(p.x * 21.0 + 2.0 * sin(p.y * 13.0)) * sin(p.y * 24.0 + 2.2 * sin(p.x * 11.0 + 1.0));
 }
 
 fn foam_surface(
@@ -2284,13 +2297,13 @@ fn foam_surface(
   // ---- centimetre scale: thickness and relief
   let p = foam_pattern(laceTex, smp, i);
   let T = p.T;
-  let spread = p.profile.y * sqrt(p.lace.variance);
+  let spread = p.profile.spread * sqrt(p.lace.variance);
   o.thickness = T;
   if (T + 3.0 * spread <= 0.0) { return o; }
   let lump = foam_lump(i.density);
   o.height = foam_relief(T, p.lace.G, lump) * p.calm;
-  let by = foam_profile_slope(i.density, p.lacing);
-  let gradT = (by.x - by.y * p.lace.G) * i.densitySlope - p.profile.y * p.calm * p.lace.slope;
+  let by = p.profile.slope;
+  let gradT = (by.x - by.y * p.lace.G) * i.densitySlope - p.profile.spread * p.calm * p.lace.slope;
   o.slope = gradT * foam_relief_slope(T) - lump * p.calm * p.lace.slope;
 
   let wA = p.wA;
@@ -2317,14 +2330,15 @@ fn foam_surface(
   let fine = foam_fine(T);
   let grain = smoothstep(0.3 * foam_FROTH_BUBBLE, foam_FROTH_BUBBLE, px);
   let closedT = foam_closed(T);
-  var alive = 0.0;
+  // Where fine foam drains away, groups of larger bubbles stand out on the
+  // shoulders of the same holes. Use the drifting lace before its ragged edge.
+  let exposed = smoothstep(-1.0, 0.8, p.lace.coarse);
+  let alive = foam_alive(T, exposed);
 
   let macroSlope = o.slope;
 
   // ---- raft of small bubbles
   if (blur < 1.0) {
-    let patch01 = 0.5 + 0.5 * mix(foam_patches(A.pos), foam_patches(B.pos), wB);
-    alive = foam_alive(T, smoothstep(0.30, 0.95, patch01));
     let soft = 0.025 + 0.2 * blur;
     var r: FoamRaft;
     if (wA > 0.0) { r = foam_raft(raftTex, smp, A, alive, soft); }
@@ -2369,7 +2383,7 @@ fn foam_surface(
   // ---- large bubbles
   // They stay round when the flow draws the foam out, but strong shear tears half of them: drawn-out
   // foam carries no rows of beads.
-  let many = 0.12 * smoothstep(0.06, 0.4, T) * mix(1.0, 0.6, smoothstep(1.2, 2.6, T)) * mix(1.0, 0.5, smoothstep(3.0, 6.0, p.ratio));
+  let many = mix(0.07, 0.23, exposed) * smoothstep(0.06, 0.4, T) * mix(1.0, 0.5, smoothstep(3.0, 6.0, p.ratio));
   let solid = smoothstep(0.5, 1.0, T);
   let hazy = smoothstep(0.0035, 0.011, px);
   if (hazy < 1.0 && many > 0.0) {
@@ -2444,7 +2458,7 @@ fn foam_surface(
     let dir = i.sun.xz / run;
     let rise = i.sun.y / run;
     var block = 0.0;
-    let here = foam_relief(p.profile.x - p.profile.y * p.lace.coarse, p.lace.coarse, lump);
+    let here = foam_relief(p.profile.mean - p.profile.spread * p.lace.coarse, p.lace.coarse, lump);
     let texel = sqrt(length(i.dx) * length(i.dy));
     for (var k = 0; k < 2; k++) {
       let s = select(0.020, 0.055, k == 1);
@@ -2454,7 +2468,7 @@ fn foam_surface(
       if (p.kB > 0.0) { G += p.kB * foam_lace_tap(laceTex, smp, i.posB, i.jacB * dir * s, p.B, reach); }
       let D = max(i.density + dot(i.densitySlope, dir) * s, 0.0);
       let q = foam_profile(D, p.lacing);
-      block = max(block, smoothstep(-0.10, 0.22, (foam_relief(q.x - q.y * G, G, foam_lump(D)) - here) * p.calm / s - rise));
+      block = max(block, smoothstep(-0.10, 0.22, (foam_relief(q.mean - q.spread * G, G, foam_lump(D)) - here) * p.calm / s - rise));
     }
     // Foam is a bright scatterer, a good part of the light finds its way through the mound.
     o.shadow *= 1.0 - 0.80 * block;
@@ -2622,7 +2636,7 @@ fn foam_drift_beside(driftTex: texture_2d<f32>, waterTex: texture_2d<f32>, cell:
   }
   return select(own, sum / max(weight, 1e-6), weight > 0.005);
 }
-`;function gM(e){let t=RegExp(`const\\s+${e}\\s*:\\s*f32\\s*=\\s*([-\\d.e]+)`).exec(hM);if(!t)throw Error(`foam.wgsl: constant ${e} not found`);return Number(t[1])}var _M={grid:`u32`,size:`u32`,salt:`u32`,tile:`f32`,rMin:`f32`,rMax:`f32`,rPow:`f32`,keep:`f32`,contact:`f32`,attract:`f32`,reach:`f32`,roam:`f32`,cluster:`f32`,clusterFreq:`f32`,smoothing:`f32`,solidOnly:`f32`},vM=4096;function yM(e,t={}){let n=t.size??2048,r=t.salt??1,i={raft:{grid:120,size:n,salt:r,tile:gM(`foam_RAFT_TILE`),rMin:.26,rMax:.66,rPow:1.7,keep:.95,contact:.8,attract:.15,reach:.4,roam:1.6,cluster:0,clusterFreq:8,smoothing:0,solidOnly:1},dome:{grid:52,size:1024,salt:r+1,tile:gM(`foam_DOME_TILE`),rMin:.16,rMax:.62,rPow:1.3,keep:.9,contact:1,attract:.35,reach:.5,roam:1.2,cluster:.4,clusterFreq:9,smoothing:0,solidOnly:0},lace:{grid:48,size:n,salt:r+2,tile:gM(`foam_LACE_TILE`),rMin:.2,rMax:1.45,rPow:2.2,keep:1,contact:.97,attract:.1,reach:.3,roam:1.2,cluster:0,clusterFreq:8,smoothing:12,solidOnly:0}},a=(e,t)=>hM+e.wgsl+mM.replace(`OUT_FORMAT`,t),o=new Map,s=(t,n,r=`rgba16float`)=>{let i=`${n}:${r}`,s=o.get(i);return s||o.set(i,s=new O5(e,{label:`foam.${i}`,code:a(t,r),entry:n})),s},c,l=(n,r)=>w5(e,n,()=>{let i=e.createCommandEncoder({label:n});c=i.beginComputePass({label:n,...t.profiler?.pass(n)??{}}),r(),c.end(),e.queue.submit([i.finish()])}),u=[],d=(t,n)=>{let r=e.createBuffer({label:t,size:n,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});return u.push(r),r},f=t=>{let n=new d5(e,`FoamBake`,_M).set(i[t]).flush();return u.push(n.buffer),n},p=(e,t,n,r=n)=>e.dispatch(c,e.group(t),n,r),m=(e,t,n,r=!1)=>{let i=d(`foam.discs.a`,t*t*16),a=d(`foam.discs.b`,t*t*16);p(s(e,`seed`),{P:e,discsOut:i},t);for(let r=0;r<n;r++)p(s(e,`relax`),{P:e,discsIn:i,discsOut:a},t),[i,a]=[a,i];return r?(p(s(e,`separate`),{P:e,discsIn:i,discsOut:a},t),a):i},h=(e,t)=>{let n=d(`foam.bins`,vM*4),r=d(`foam.cdf`,16388);return p(s(e,`histogram`),{P:e,raw:t,bins:n},t.width),p(s(e,`cumulate`),{bins:n,cdfOut:r},1),r},g=(t,n)=>{let r=rM(e,{label:t,width:n,format:`rgba32float`});return u.push(r),r},_=(t,n,r)=>rM(e,{label:t,width:n,format:r,mips:Math.log2(n)+1}),v=(e,t)=>e.createView({baseMipLevel:t,mipLevelCount:1}),y=(e,t)=>{for(let n=1;n<t.mipLevelCount;n++)p(s(e,`mip`,t.format),{raw:v(t,n-1),dst:v(t,n)},Math.max(1,t.width>>n))},b=f(`raft`),x=_(`foam.raft`,n,`rgba8unorm`),S=[[`seed`],[`relax`],[`separate`],[`histogram`],[`cumulate`],[`raster_raft`],[`finish_raft`,x.format],[`raster_dome`],[`raster_lace`],[`rank_lace`],[`finish_lace`],[`respond`],[`respond_table`],[`mip`,`rgba8unorm`],[`mip`,`rgba16float`]];for(let[e,t]of S)s(b,e,t);let C=g(`foam.raft.raw`,n);l(`foam.raft`,()=>{p(s(b,`raster_raft`),{P:b,discsIn:m(b,i.raft.grid,24),rawOut:C},n),p(s(b,`finish_raft`,x.format),{raw:C,cdf:h(b,C),dst:v(x,0)},n),y(b,x)});let w=f(`dome`),T=_(`foam.dome`,i.dome.size,`rgba16float`);l(`foam.dome`,()=>{p(s(w,`raster_dome`),{P:w,discsIn:m(w,i.dome.grid,60,!0),dst:v(T,0)},T.width),y(w,T)});let E=f(`lace`),D=_(`foam.lace`,n,`rgba16float`),O=g(`foam.lace.raw`,n),k=g(`foam.lace.ranked`,n);l(`foam.lace`,()=>{p(s(E,`raster_lace`),{P:E,discsIn:m(E,i.lace.grid,60),rawOut:O},n)}),l(`foam.lace.rank`,()=>{p(s(E,`rank_lace`),{P:E,raw:O,cdf:h(E,O),rawOut:k},n)}),l(`foam.lace.finish`,()=>{p(s(E,`finish_lace`),{P:E,raw:k,dst:v(D,0)},n),y(E,D)});let A=rM(e,{label:`foam.response`,width:64,height:16,format:`rgba16float`});l(`foam.response`,()=>{let e=d(`foam.curve`,65536);p(s(b,`respond`),{P:b,raw:v(x,0),curveOut:e},64),p(s(b,`respond_table`),{curve:e,dst:A},64,16)}),w5(e,`foam.done`,()=>void e.queue.onSubmittedWorkDone().then(()=>u.forEach(e=>e.destroy())));let ee=e.createSampler({label:`foam`,addressModeU:`repeat`,addressModeV:`repeat`,magFilter:`linear`,minFilter:`linear`,mipmapFilter:`linear`,maxAnisotropy:8}),te={rgba8unorm:4,rgba16float:8};return{lace:D,raft:x,dome:T,response:A,sampler:ee,bytes:[D,x,T].reduce((e,t)=>e+t.width*t.height*(te[t.format]??8)*4/3,0),destroy(){for(let e of[D,x,T,A])e.destroy()}}}var bM=[.85,1.25],xM=Math.PI/4,SM=.05,CM=.15;function wM(e,t){let n=e*e/Gx,r=n/Math.sqrt(Math.tanh(Math.max(n*t,1e-6)));for(let n=0;n<6;n++){let n=Math.tanh(r*t),i=Gx*r*n-e*e,a=Gx*(n+r*t*(1-n*n));r-=i/a}return r}function TM(e,t,n){let r=2*Math.PI/t,i=e*r*r/(n*n*n),a=Math.min(Math.max((i-10)/30,0),1),o=a*a*(3-2*a),s=Math.min(i/210*(1-o)+Math.exp(-2*Math.PI*Math.PI/Math.sqrt(3*Math.max(i,1e-6)))*o,CM),c=[];for(let e=1;e<=6;e++)c.push(e*s**(e-1)*(1-s*s)/(1-s**(2*e)));let l=c.reduce((e,t,n)=>n%2==0?e+t:e,0);return c.map(e=>e/l)}function EM(e,t){if(e<=0)return 0;let n=e<=1?.07:.09;return e**-5*Math.exp(-1.25*e**-4)*t**Math.exp(-((e-1)**2)/(2*n*n))}function DM(e,t){return t*(e<=1?e**5:e**-2.5)}function OM(e,t){let n=t=>Math.cos((-Math.PI+2*Math.PI*t/720)/2)**(2*e),r=new Float64Array(721);for(let e=1;e<=720;e++)r[e]=r[e-1]+.5*(n(e-1)+n(e));let i=t*r[720],a=1;for(;a<720&&r[a]<i;)a++;let o=(i-r[a-1])/Math.max(r[a]-r[a-1],1e-300);return-Math.PI+2*Math.PI/720*(a-1+o)}function kM(e,t,n=bM){let[r,i]=n,a=(i-r)/400,o=new Float64Array(401);for(let t=1;t<=400;t++)o[t]=o[t-1]+.5*(EM(r+(t-1)*a,e)+EM(r+t*a,e))*a;let s=[];for(let e=0,n=1;e<t;e++){let i=(e+.5)/t*o[400];for(;n<400&&o[n]<i;)n++;s.push(r+a*(n-1+(i-o[n-1])/Math.max(o[n]-o[n-1],1e-300)))}return s}var AM={wave:`array<vec4f,12>`,amp:`array<vec4f,12>`,heading:`vec2f`},jM=class{device;swell={height:.42,period:7.7,direction:Math.PI/2-.16,spreading:25,peakedness:7,regular:.9,crossing:Math.PI/4,youngPeak:1.15};components=[];staged=[];constructor(e){this.device=e,this.staged.push(new d5(e,`SwellParams`,AM)),this.set(this.swell)}set(e){Object.assign(this.swell,e);let{height:t,period:n,direction:r,spreading:i,peakedness:a,regular:o,crossing:s,youngPeak:c}=this.swell,l=Math.PI/2,u=(e,t,n)=>Math.min(n,Math.max(t,e)),d=u((r-l)/SM,-1,1),f=l+u(r+d*(1-o)*s-l,-xM,xM),p=l+u(r-d*o*s-l,-xM,xM),m=kM(a,11),h=m.map((e,t)=>OM(DM(e,i),(t*7%11+.5)/11)),g=p-l,_=u(Math.min((xM-g)/Math.max(...h,1e-9),(xM+g)/Math.max(...h.map(e=>-e),1e-9)),0,1),v=[[1,f],...m.map((e,t)=>[e*c,p+_*h[t]])];this.components.length=0,v.forEach(([e,r],i)=>{let a=2*Math.PI*e/n,s=wM(a,Kx),c=Math.cos(r),l=Math.sin(r),u=i===0?o:(1-o)/11,d=t/4*Math.sqrt(2*u);this.components.push([s*c,s*l,a,2*Math.PI*((i*.5698402909+.17)%1),d,a/(s*Kx),c,l])})}pack(e,t=1){let n=[],r=[];for(let i of this.components){let a=i[3]-i[2]*e;n.push(i[0],i[1],i[2],a-2*Math.PI*Math.floor(a/(2*Math.PI)+.5)),r.push(i[4]*t,i[5],i[6],i[7])}let i=this.swell.direction;return{wave:n,amp:r,heading:[Math.cos(i),Math.sin(i)]}}stage(e,t,n){let r=this.staged[e];return r||(this.staged[e]=r=new d5(this.device,`SwellParams`,AM)),r.set(this.pack(t,n)).flush()}get wgsl(){return`${this.staged[0].wgsl}
+`;function gM(e){let t=RegExp(`const\\s+${e}\\s*:\\s*f32\\s*=\\s*([-\\d.e]+)`).exec(hM);if(!t)throw Error(`foam.wgsl: constant ${e} not found`);return Number(t[1])}var _M={grid:`u32`,size:`u32`,salt:`u32`,tile:`f32`,rMin:`f32`,rMax:`f32`,rPow:`f32`,keep:`f32`,contact:`f32`,attract:`f32`,reach:`f32`,roam:`f32`,cluster:`f32`,clusterFreq:`f32`,smoothing:`f32`,solidOnly:`f32`},vM=4096;function yM(e,t={}){let n=t.size??2048,r=t.salt??1,i={raft:{grid:120,size:n,salt:r,tile:gM(`foam_RAFT_TILE`),rMin:.26,rMax:.66,rPow:1.7,keep:.95,contact:.8,attract:.15,reach:.4,roam:1.6,cluster:0,clusterFreq:8,smoothing:0,solidOnly:1},dome:{grid:52,size:1024,salt:r+1,tile:gM(`foam_DOME_TILE`),rMin:.16,rMax:.62,rPow:1.3,keep:.9,contact:1,attract:.35,reach:.5,roam:1.2,cluster:.4,clusterFreq:9,smoothing:0,solidOnly:0},lace:{grid:48,size:n,salt:r+2,tile:gM(`foam_LACE_TILE`),rMin:.2,rMax:1.45,rPow:2.2,keep:1,contact:.97,attract:.1,reach:.3,roam:1.2,cluster:.4,clusterFreq:8,smoothing:12,solidOnly:0}},a=(e,t)=>hM+e.wgsl+mM.replace(`OUT_FORMAT`,t),o=new Map,s=(t,n,r=`rgba16float`)=>{let i=`${n}:${r}`,s=o.get(i);return s||o.set(i,s=new O5(e,{label:`foam.${i}`,code:a(t,r),entry:n})),s},c,l=(n,r)=>w5(e,n,()=>{let i=e.createCommandEncoder({label:n});c=i.beginComputePass({label:n,...t.profiler?.pass(n)??{}}),r(),c.end(),e.queue.submit([i.finish()])}),u=[],d=(t,n)=>{let r=e.createBuffer({label:t,size:n,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});return u.push(r),r},f=t=>{let n=new d5(e,`FoamBake`,_M).set(i[t]).flush();return u.push(n.buffer),n},p=(e,t,n,r=n)=>e.dispatch(c,e.group(t),n,r),m=(e,t,n,r=!1)=>{let i=d(`foam.discs.a`,t*t*16),a=d(`foam.discs.b`,t*t*16);p(s(e,`seed`),{P:e,discsOut:i},t);for(let r=0;r<n;r++)p(s(e,`relax`),{P:e,discsIn:i,discsOut:a},t),[i,a]=[a,i];return r?(p(s(e,`separate`),{P:e,discsIn:i,discsOut:a},t),a):i},h=(e,t)=>{let n=d(`foam.bins`,vM*4),r=d(`foam.cdf`,16388);return p(s(e,`histogram`),{P:e,raw:t,bins:n},t.width),p(s(e,`cumulate`),{bins:n,cdfOut:r},1),r},g=(t,n)=>{let r=rM(e,{label:t,width:n,format:`rgba32float`});return u.push(r),r},_=(t,n,r)=>rM(e,{label:t,width:n,format:r,mips:Math.log2(n)+1}),v=(e,t)=>e.createView({baseMipLevel:t,mipLevelCount:1}),y=(e,t)=>{for(let n=1;n<t.mipLevelCount;n++)p(s(e,`mip`,t.format),{raw:v(t,n-1),dst:v(t,n)},Math.max(1,t.width>>n))},b=f(`raft`),x=_(`foam.raft`,n,`rgba8unorm`),S=[[`seed`],[`relax`],[`separate`],[`histogram`],[`cumulate`],[`raster_raft`],[`finish_raft`,x.format],[`raster_dome`],[`raster_lace`],[`rank_lace`],[`finish_lace`],[`respond`],[`respond_table`],[`mip`,`rgba8unorm`],[`mip`,`rgba16float`]];for(let[e,t]of S)s(b,e,t);let C=g(`foam.raft.raw`,n);l(`foam.raft`,()=>{p(s(b,`raster_raft`),{P:b,discsIn:m(b,i.raft.grid,24),rawOut:C},n),p(s(b,`finish_raft`,x.format),{raw:C,cdf:h(b,C),dst:v(x,0)},n),y(b,x)});let w=f(`dome`),T=_(`foam.dome`,i.dome.size,`rgba16float`);l(`foam.dome`,()=>{p(s(w,`raster_dome`),{P:w,discsIn:m(w,i.dome.grid,60,!0),dst:v(T,0)},T.width),y(w,T)});let E=f(`lace`),D=_(`foam.lace`,n,`rgba16float`),O=g(`foam.lace.raw`,n),k=g(`foam.lace.ranked`,n);l(`foam.lace`,()=>{p(s(E,`raster_lace`),{P:E,discsIn:m(E,i.lace.grid,60),rawOut:O},n)}),l(`foam.lace.rank`,()=>{p(s(E,`rank_lace`),{P:E,raw:O,cdf:h(E,O),rawOut:k},n)}),l(`foam.lace.finish`,()=>{p(s(E,`finish_lace`),{P:E,raw:k,dst:v(D,0)},n),y(E,D)});let A=rM(e,{label:`foam.response`,width:64,height:16,format:`rgba16float`});l(`foam.response`,()=>{let e=d(`foam.curve`,65536);p(s(b,`respond`),{P:b,raw:v(x,0),curveOut:e},64),p(s(b,`respond_table`),{curve:e,dst:A},64,16)}),w5(e,`foam.done`,()=>void e.queue.onSubmittedWorkDone().then(()=>u.forEach(e=>e.destroy())));let ee=e.createSampler({label:`foam`,addressModeU:`repeat`,addressModeV:`repeat`,magFilter:`linear`,minFilter:`linear`,mipmapFilter:`linear`,maxAnisotropy:8}),te={rgba8unorm:4,rgba16float:8};return{lace:D,raft:x,dome:T,response:A,sampler:ee,bytes:[D,x,T].reduce((e,t)=>e+t.width*t.height*(te[t.format]??8)*4/3,0),destroy(){for(let e of[D,x,T,A])e.destroy()}}}var bM=[.85,1.25],xM=Math.PI/4,SM=.05,CM=.15;function wM(e,t){let n=e*e/Gx,r=n/Math.sqrt(Math.tanh(Math.max(n*t,1e-6)));for(let n=0;n<6;n++){let n=Math.tanh(r*t),i=Gx*r*n-e*e,a=Gx*(n+r*t*(1-n*n));r-=i/a}return r}function TM(e,t,n){let r=2*Math.PI/t,i=e*r*r/(n*n*n),a=Math.min(Math.max((i-10)/30,0),1),o=a*a*(3-2*a),s=Math.min(i/210*(1-o)+Math.exp(-2*Math.PI*Math.PI/Math.sqrt(3*Math.max(i,1e-6)))*o,CM),c=[];for(let e=1;e<=6;e++)c.push(e*s**(e-1)*(1-s*s)/(1-s**(2*e)));let l=c.reduce((e,t,n)=>n%2==0?e+t:e,0);return c.map(e=>e/l)}function EM(e,t){if(e<=0)return 0;let n=e<=1?.07:.09;return e**-5*Math.exp(-1.25*e**-4)*t**Math.exp(-((e-1)**2)/(2*n*n))}function DM(e,t){return t*(e<=1?e**5:e**-2.5)}function OM(e,t){let n=t=>Math.cos((-Math.PI+2*Math.PI*t/720)/2)**(2*e),r=new Float64Array(721);for(let e=1;e<=720;e++)r[e]=r[e-1]+.5*(n(e-1)+n(e));let i=t*r[720],a=1;for(;a<720&&r[a]<i;)a++;let o=(i-r[a-1])/Math.max(r[a]-r[a-1],1e-300);return-Math.PI+2*Math.PI/720*(a-1+o)}function kM(e,t,n=bM){let[r,i]=n,a=(i-r)/400,o=new Float64Array(401);for(let t=1;t<=400;t++)o[t]=o[t-1]+.5*(EM(r+(t-1)*a,e)+EM(r+t*a,e))*a;let s=[];for(let e=0,n=1;e<t;e++){let i=(e+.5)/t*o[400];for(;n<400&&o[n]<i;)n++;s.push(r+a*(n-1+(i-o[n-1])/Math.max(o[n]-o[n-1],1e-300)))}return s}var AM={wave:`array<vec4f,12>`,amp:`array<vec4f,12>`,heading:`vec2f`},jM=class{device;swell={height:.42,period:7.7,direction:Math.PI/2-.16,spreading:25,peakedness:7,regular:.9,crossing:Math.PI/4,youngPeak:1.15};components=[];staged=[];constructor(e){this.device=e,this.staged.push(new d5(e,`SwellParams`,AM)),this.set(this.swell)}set(e){Object.assign(this.swell,e);let{height:t,period:n,direction:r,spreading:i,peakedness:a,regular:o,crossing:s,youngPeak:c}=this.swell,l=Math.PI/2,u=(e,t,n)=>Math.min(n,Math.max(t,e)),d=u((r-l)/SM,-1,1),f=l+u(r+d*(1-o)*s-l,-xM,xM),p=l+u(r-d*o*s-l,-xM,xM),m=kM(a,11),h=m.map((e,t)=>OM(DM(e,i),(t*7%11+.5)/11)),g=p-l,_=u(Math.min((xM-g)/Math.max(...h,1e-9),(xM+g)/Math.max(...h.map(e=>-e),1e-9)),0,1),v=[[1,f],...m.map((e,t)=>[e*c,p+_*h[t]])];this.components.length=0,v.forEach(([e,r],i)=>{let a=2*Math.PI*e/n,s=wM(a,Kx),c=Math.cos(r),l=Math.sin(r),u=i===0?o:(1-o)/11,d=t/4*Math.sqrt(2*u);this.components.push([s*c,s*l,a,2*Math.PI*((i*.5698402909+.17)%1),d,a/(s*Kx),c,l])})}pack(e,t=1){let n=[],r=[];for(let i of this.components){let a=i[3]-i[2]*e;n.push(i[0],i[1],i[2],a-2*Math.PI*Math.floor(a/(2*Math.PI)+.5)),r.push(i[4]*t,i[5],i[6],i[7])}let i=this.swell.direction;return{wave:n,amp:r,heading:[Math.cos(i),Math.sin(i)]}}stage(e,t,n){let r=this.staged[e];return r||(this.staged[e]=r=new d5(this.device,`SwellParams`,AM)),r.set(this.pack(t,n)).flush()}get wgsl(){return`${this.staged[0].wgsl}
 fn sea_wave(i: i32) -> vec4f { return U.wave[i]; }
 fn sea_amp(i: i32) -> vec4f { return U.amp[i]; }
 fn sea_heading() -> vec2f { return U.heading; }
@@ -4905,9 +4919,9 @@ fn under_mirror(m: under_Medium, heights: texture_2d<f32>, caustics: texture_2d<
 struct under_Foam { light: vec3f, cover: f32 }
 
 /**
- * thickness: optical thickness of the raft, about the simulated foam density (1 = closed
- * cover, 2 = a thick carpet). Foam lets diffuse daylight through and throws the green light
- * from below back down, so it is brighter than the mirrored bed and darker than the sky.
+ * thickness: optical thickness of the raft, estimated from the simulated foam density.
+ * The cover comes from the same lace as seen from above. Foam lets diffuse daylight through and
+ * throws the green light from below back down, so it is brighter than the mirrored bed and darker than the sky.
  */
 fn under_foam(m: under_Medium, cover: f32, thickness: f32) -> under_Foam {
   let through = 1.0 / (1.0 + 3.2 * max(thickness, 0.0));
@@ -5493,19 +5507,8 @@ fn foam_lift(foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<
             + textureSampleLevel(foamTex, smp, uv + vec2f(-r, r), 0.0).x + textureSampleLevel(foamTex, smp, uv + vec2f(r, r), 0.0).x;
     i.density = mix(i.density, 0.25 * box * domain_mask(xz), smoothstep(1.0, 2.0, cells));
   }
-  if (i.density < 0.1) { return 0.0; }
-  let a = foam_strain(i.jacA);
-  let b = foam_strain(i.jacB);
-  let w = foam_phase_weight(i.weightB, xz, a.ratio, b.ratio);
-  let norm = 1.0 / sqrt(w * w + (1.0 - w) * (1.0 - w));
-  var o: FoamLace;
-  if (w < 1.0) { foam_lace_add(&o, lace, foamSmp, i.posA, i.jacA, a, (1.0 - w) * norm, i); }
-  if (w > 0.0) { foam_lace_add(&o, lace, foamSmp, i.posB, i.jacB, b, w * norm, i); }
-  let stretched = mix(a.ratio, b.ratio, w);
-  let lacing = mix(0.45, 1.0, smoothstep(0.004, 0.05, depth));
-  let profile = foam_profile(i.density, lacing);
-  let calm = 1.0 / (1.0 + 0.3 * max(stretched - 2.0, 0.0));
-  return max(foam_relief(profile.x - profile.y * o.G, o.G, foam_lump(i.density)) * calm, 0.0) * smoothstep(0.1, 0.3, i.density) * keep;
+  // Use the same advected openings for displacement and shading.
+  return foam_height(lace, foamSmp, i) * smoothstep(0.1, 0.3, i.density) * keep;
 }
 
 // The drawn surface (level, depth) as the mesh can carry it. A step narrower than the distance
