@@ -2,7 +2,7 @@
 
 Design and build notes for sand in the player's hand: dry sand that trickles, balls of damp sand, and damp sand firm enough to build with. Keys in square brackets refer to the sources in section 12. "Derived" means computed from the sources, not measured.
 
-Sections 0 to 0f describe what was built, where it differs from the design, and what was measured. Sections 1 to 11 are the design. Where the two disagree, sections 0 to 0f describe the code.
+Sections 0 to 0g describe what was built, where it differs from the design, and what was measured. Sections 1 to 11 are the design. Where the two disagree, sections 0 to 0g describe the code.
 
 ## 0 Built: building and moisture in the beach
 
@@ -122,7 +122,7 @@ Problems addressed: digging on made the rims grow instead of the hole, and the t
 
 **Digging (kind 0, `sandsim_DIG`; `sandsim_bowl` in `shapes.wgsl`, `sandsim_digLevel` in `grid.wgsl`):**
 - **Volume instead of depth:** the spade takes `digVolume` = strength · 1.5 · r² m³/s (`law.ts`). At full strength and r = 0.2 m that is 25 l/s.
-- **Bowl:** a slightly domed floor of 0.55·r and walls at 1:2 (63°). Its rim wobbles a little so the hole is not a turned cone.
+- **Bowl:** a slightly domed floor of 0.55·r and walls at 1:2 (63°). Its rim wobbles a little so the hole is not a turned cone. (Later the walls follow the strength of the sand, and the spade digs no deeper than its reach allows, see 0g.)
 - **Level:** the touch pass finds the bowl's level by bisection over 32 × 32 cells of the main grid (`textureLoad` at cell centres, three passes with a shrinking window). Exactly the requested volume comes out. A deeper hole is therefore also wider.
 - **No ring:** the ring of spoil around the hole (`sandsim_digProfile`) is gone, as are the thrown sand balls (`SandBalls.dig`, `throwSand`).
 - **Spoil disappears:** `Strokes.ts` used to throw the spoil every 0.5 s onto a heap to the right of the hole (`Sand.mound`). The heaps got in the way while digging, so the spoil is now removed and only the hole remains. Each cut is still heard and felt every 0.5 s, but nothing flies or lands.
@@ -172,6 +172,36 @@ Problems addressed: digging on made the rims grow instead of the hole, and the t
 **Open:**
 - **Excess volume on long cuts:** the main grid takes up to 10 % more than requested when digging long in one place.
 - **Shadow in deep holes:** jagged dark patches lie on the floor of deep holes, probably from the sand's shadow caster (7 cm grid, see 0d). This existed before.
+
+## 0g Deep pits
+
+Problem: a visitor who kept on digging in one place got a shaft several metres deep with upright walls, water at the bottom, the sand texture and blades of grass drawn down its walls.
+
+**Cause** (measured in the sand lab with `lab.checks.pit()`, and in the app with the spade pressed again and again for 40 s):
+- **The arm's limit is per stroke.** `Strokes.ts` ends a stroke about a metre below where it began, but every new press began at the bottom of the hole. A hole had no depth limit at all.
+- **The spade took its volume from a fixed reach.** It cuts 1.5 r² m³ per second of strength (157 l/s with the largest spade), but only within 1.2·r + 0.65 m of the stroke. Once the bowl was as wide as that reach, every further step cut an upright ring at its edge, deeper with every step and faster than sand slides. With the largest spade the hole was 2.3 m deep after 40 s, 1.7 m wide at half depth, its bottom 1.1 m below the ground water.
+- **Cut sand below the ground water stayed damp.** `bare` capped the moisture of a cut at 0.8, also below the ground water, so the sand there kept its cohesion and stood at 55 to 63 degrees where saturated sand with water seeping out of it runs.
+- **Seagrass grew in the pit.** Meadows grow wherever the bed lies 0.6 m and more below the calm sea, so they sprouted at the bottom of a deep pit on the beach; their leaves lie on the sand and so climbed its walls. Those were the drawn-out blades.
+
+**Precedents:** terrain tools and games that let you dig keep loose material at or below its talus angle and move whatever stands steeper (thermal erosion, Musgrave et al. 1989; Benes and Forsbach 2001; the sand of From Dust), and give the diggable layer a finite depth, often a hard floor below it (layered terrain, Benes and Forsbach 2001; bedrock in voxel games). Steep faces are textured from the side (triplanar mapping), as `sand.wgsl` already does from 35 degrees. A hard floor would be a clamp here; the beach has a natural one in its ground water: below it the sand is saturated, water seeps out of every cut and the walls flow in as fast as one digs. People who dig at the beach meet exactly that, and a hole that should go deeper has to get wider.
+
+**Built:**
+- **Walls as steep as the sand stands** (`sandsim_bowl` in `shapes.wgsl`, `touch` in `grid.wgsl`): the spade's bowl takes the slope of the damp sand it lays bare from the strength law (Culmann for a wall as high as the hole is deep, at most 63° as before), and below the ground water the slope of saturated sand, 17° (`sandsim_DIG_SOAKED`). A hole that reaches the ground water widens into a wet, flat floor. The dish of the floor no longer grows beyond the spade's radius; it used to steepen the walls toward the edge of the reach to 70° and more.
+- **Only what lies within reach** (`sandsim_digLevel`): the bottom lies no deeper than where the bowl meets the ground along the edge of the reach, on the mean over that ring. Below that the spade comes up with less than its volume: the walls cave in as fast as it digs. To go deeper the hole has to get wider.
+- **Saturated below the ground water** (`sandsim_bare`, `bare` in `law.ts`): a cut more than a few centimetres below the ground water lays bare soaked sand (1), which slides as the strength law says. The capillary fringe just above it stays damp (0.8): its water hangs under suction and holds the grains.
+- **Plants root in the sand** (`scatter_rooted` in `src/world/life/scatter.wgsl`): seagrass and marram stand only where the sand lies no more than 12 to 30 cm below the undisturbed beach (`Sand.origin`). Where it is dug away, they went with it.
+
+**Measured** (`lab.checks.pit(40)`, no waves; depth below the rim / bottom below the ground water / width at half depth, cm; slopes p90, degrees):
+
+| Case | Before | After |
+|---|---|---|
+| upper beach, spade 0.17 m | 98 / 17 / 89, 62° | 85 / 6 / 91, 63° |
+| upper beach, spade 0.5 m | 234 / 111 / 169, 65° | 120 / 28 / 261, 67° |
+| near the sea, spade 0.17 m | 97 / 58 / 98, 55° | 47 / 18 / 148, 55° |
+| near the sea, spade 0.5 m | 220 / 138 / 142, 67° | 97 / 47 / 277, 66° |
+
+- **App** (quality medium, largest spade pressed again and again for 40 s, 92 cm above the sea): before a 2.1 m pit, its bottom 1.2 m below the sea, walls p90 63°; after a crater 1.2 m deep and about 3 m wide, steep damp walls above a flat wet floor at the ground water. Beside the boulders near the water (32 cm above the sea): before 1.05 m deep with a pool, after a wet hollow 34 cm deep.
+- **Unchanged:** `lab/sandsim/steps/relief.mjs` holds all claims. `checks.tools()`: dig −18.9 / −17.2 % against −18.4 / −18.1 % before (the excess of long cuts in 0e). `checks.structures(30)`: as before except the 60 cm hole, 63.2 instead of 66.6 cm deep: its bottom reaches the ground water and now slides a little.
 
 ## 0f Sand spreads out instead of balls
 

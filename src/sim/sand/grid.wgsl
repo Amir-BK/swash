@@ -274,8 +274,20 @@ fn touch(@builtin(global_invocation_id) id: vec3u) {
   let firm = 1.0 - 0.5 * sandsim_pack(s.w) * sandsim_bond(s.x);
   var gain = 1.0;
   var toes = 1.0;
-  // The spade takes exactly its volume, down to the bowl found here; poured sand fills up to the heap found here.
-  if (kind == sandsim_DIG) { toes = sandsim_digLevel(k); }
+  var second = s.w;
+  // The spade takes its volume, down to the bowl found here; poured sand fills up to the heap found here.
+  if (kind == sandsim_DIG) {
+    // Its walls stand as steep as the sand they lay bare: above the ground water the damp sand below the dry
+    // skin, as grown sand that the spade only scrapes (sandsim_mark), its wall as high as the hole is deep
+    // (Culmann, sandsim_strength); below it saturated sand (sandsim_bowl). Water standing in the hole does
+    // not soak the walls above it.
+    let table = textureSampleLevel(groundTex, smp, uv, 0.0).x;
+    let damp = max(min(s.x, 0.8), sandsim_bareAt(uv, max(h - 0.05, table + 0.05)));
+    let scraped = select(max(s.w, 0.15), s.w, s.w < 0.0);
+    gain = min(sandsim_DIG_SLOPE, sandsim_strength(damp, scraped, max(dug, 0.0), 0.0, sandsim_perched(h - table)).crit);
+    second = table;
+    toes = sandsim_digLevel(k, gain, table);
+  }
   if (kind == sandsim_PRESS || kind == sandsim_GROOVE) { gain = (1.0 - 0.3 * soaked + 0.25 * max(dry, loose)) * firm; }
   if (kind == sandsim_FOOT) {
     // Dry sand gives way and buries the toes, saturated sand only dents.
@@ -289,7 +301,7 @@ fn touch(@builtin(global_invocation_id) id: vec3u) {
   if (kind == sandsim_RILL) { moisture = 1.0; }
   if (kind == sandsim_LUMP && O.item[3u * k + 1u].y > 0.0) { toes = sandsim_lumpLevel(k); }
   if (kind == sandsim_POUR) { toes = sandsim_pourLevel(k, sandsim_pourSlope(moisture)); }
-  feelOut[k] = vec4f(moisture, s.w, gain, toes);
+  feelOut[k] = vec4f(moisture, second, gain, toes);
 }
 
 // Level of the top of lump k: the cap (see shapes.wgsl) filled up to it holds exactly the lump's volume
@@ -333,12 +345,21 @@ fn sandsim_lumpLevel(k: u32) -> f32 {
 }
 
 // Level of the bottom of the bowl that dig k cuts down to (sandsim_bowl in shapes.wgsl): the ground above
-// it holds exactly the volume of this step. Bisection over 32 x 32 cells of the main grid around the
-// stroke, taken at their centres as evolve cuts them (interpolated samples see sand in the corner between
-// the floor and the steep wall of a hole that the cells do not have, and took ever less the deeper it got).
-// Three times: first every few cells over all the reach, then every cell, or every second, over the hole
-// as it is. Written out, without calls in the loops.
-fn sandsim_digLevel(k: u32) -> f32 {
+// it holds the volume of this step. Bisection over 32 x 32 cells of the main grid around the stroke, taken
+// at their centres as evolve cuts them (interpolated samples see sand in the corner between the floor and
+// the steep wall of a hole that the cells do not have, and took ever less the deeper it got). Three times:
+// first every few cells over all the reach, then every cell, or every second, over the hole as it is.
+// slope: of the damp walls, table: the ground water level (the bowl is flatter below it).
+//
+// The spade only takes what lies within its reach. A bowl whose bottom lay so deep that its walls had not
+// come up to the ground by the edge of the reach would cut a wall there as high as the difference, upright,
+// deeper with every step and faster than any sand slides: a shaft. Real walls cave in as fast as one digs
+// below what they can hold, so the spade comes up with the sand that slid in rather than with more of the
+// floor. The bottom therefore lies no deeper than where the bowl meets the ground along the edge of its reach,
+// on the mean over the ring there. To go deeper the hole has to get wider, as at a real beach, and below
+// the ground water hardly at all (DIG_SOAKED).
+// Written out, without calls in the loops.
+fn sandsim_digLevel(k: u32, slope: f32, table: f32) -> f32 {
   let a = O.item[3u * k];
   let b = O.item[3u * k + 1u];
   let seed = O.item[3u * k + 2u].y;
@@ -349,6 +370,7 @@ fn sandsim_digLevel(k: u32) -> f32 {
   let long = max(dot(way, way), 1e-8);
   let e = sandsim_DIG_FOOT * r;
   let base = 0.5 * (-sandsim_DIG_FLOOR * r + sqrt(sandsim_DIG_FLOOR * sandsim_DIG_FLOOR * r * r + e * e));
+  let wet = min(sandsim_DIG_SOAKED, slope);
   let size = i32(P.size);
   let centre = vec2i(floor((mid / P.domain + 0.5) * P.size));
   var level = textureLoad(heightIn, clamp(centre, vec2i(0), vec2i(size - 1)), 0).x;
@@ -356,11 +378,18 @@ fn sandsim_digLevel(k: u32) -> f32 {
   // Half the side of the square in cells, and the least the hole needs.
   var half = i32(ceil((b.w + 0.5 * sqrt(long)) / P.dx));
   let least = i32(ceil((1.2 * r + 0.5 * sqrt(long)) / P.dx));
+  // Ground less the dish of the floor, -1e3 beyond reach, and the run of the wall beyond the floor.
   var top: array<f32, 1024>;
+  var run: array<f32, 1024>;
+  var deepest = -1e9;
   for (var sweep = 0; sweep < 3; sweep++) {
     let stride = max(1, (half + 14) / 15);
     let cell = f32(stride * stride) * P.dx * P.dx;
     var high = -1e9;
+    // The ring along the edge of the reach, in the first sweep, which covers all of it.
+    let rim = b.w - 1.5 * f32(stride) * P.dx;
+    var ringHigh = -1e9;
+    var ring = 0;
     for (var i = 0; i < 1024; i++) {
       let c = centre + (vec2i(i % 32, i / 32) - 16) * stride;
       let p = ((vec2f(c) + 0.5) / P.size - 0.5) * P.domain;
@@ -369,26 +398,64 @@ fn sandsim_digLevel(k: u32) -> f32 {
       let q = p - mid;
       let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
       let x = d * (1.0 + 0.05 * sin(3.0 * turn + seed) + 0.03 * sin(7.0 * turn + 2.3 * seed)) - sandsim_DIG_FLOOR * r;
-      let bowl = sandsim_DIG_SLOPE * (0.5 * (x + sqrt(x * x + e * e)) - base) + 0.12 * d * d / r;
+      let dish = min(d, r);
       let g = textureLoad(heightIn, clamp(c, vec2i(0), vec2i(size - 1)), 0).x;
       // Beyond reach nothing is cut.
-      top[i] = select(-1e3, g - bowl, d <= b.w);
+      top[i] = select(-1e3, g - 0.12 * dish * dish / r, d <= b.w);
+      run[i] = select(-1.0, 0.5 * (x + sqrt(x * x + e * e)) - base, d > rim && d <= b.w);
       high = max(high, top[i]);
+      if (sweep == 0 && run[i] >= 0.0) { ringHigh = max(ringHigh, top[i]); ring++; }
     }
     if (high < -1e2) { return level + 1.0; }
+    if (sweep == 0 && ring > 0) {
+      // Where the bowl meets the ground along the edge of its reach, on the mean: the bottom may lie no deeper.
+      var lo = ringHigh - 10.0;
+      var hi = ringHigh;
+      for (var n = 0; n < 24; n++) {
+        let l = 0.5 * (lo + hi);
+        let sunk = table - l;
+        var over = 0.0;
+        for (var i = 0; i < 1024; i++) {
+          if (run[i] < 0.0) { continue; }
+          let u = run[i];
+          let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+          over += top[i] - l - rise;
+        }
+        if (over > 0.0) { lo = l; } else { hi = l; }
+      }
+      deepest = 0.5 * (lo + hi);
+    }
+    for (var i = 0; i < 1024; i++) {
+      let c = centre + (vec2i(i % 32, i / 32) - 16) * stride;
+      let p = ((vec2f(c) + 0.5) / P.size - 0.5) * P.domain;
+      let t = clamp(dot(p - a.xy, way) / long, 0.0, 1.0);
+      let d = distance(p, a.xy + way * t);
+      let q = p - mid;
+      let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
+      let x = d * (1.0 + 0.05 * sin(3.0 * turn + seed) + 0.03 * sin(7.0 * turn + 2.3 * seed)) - sandsim_DIG_FLOOR * r;
+      run[i] = 0.5 * (x + sqrt(x * x + e * e)) - base;
+    }
     var lo = high - 3.0;
     var hi = high;
     for (var n = 0; n < 24; n++) {
       let l = 0.5 * (lo + hi);
+      let sunk = table - l;
       var cut = 0.0;
-      for (var i = 0; i < 1024; i++) { cut += max(top[i] - l, 0.0); }
+      for (var i = 0; i < 1024; i++) {
+        let u = run[i];
+        let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+        cut += max(top[i] - l - rise, 0.0);
+      }
       if (cut * cell > volume) { lo = l; } else { hi = l; }
     }
-    level = 0.5 * (lo + hi);
+    level = max(0.5 * (lo + hi), deepest);
     // The square for the next pass: the cut as found, with two strides to spare, never smaller than the spade.
+    let sunk = table - level;
     var reach = 0;
     for (var i = 0; i < 1024; i++) {
-      if (top[i] > level) {
+      let u = run[i];
+      let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+      if (top[i] - rise > level) {
         let o = abs(vec2i(i % 32, i / 32) - 16) * stride;
         reach = max(reach, max(o.x, o.y));
       }

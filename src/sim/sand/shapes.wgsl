@@ -10,9 +10,11 @@
 // O.item[3k + 2] 1 = first frame of a stroke, seed, mirror (-1 left foot, 1 right foot), unused
 //
 // dig:   [start xz, end xz] [radius, volume in m³ this step, 0, reach] [first, seed, unused]. The spade cuts
-//        the ground down to a bowl (sandsim_bowl) around the stroke, so deep that exactly `volume` comes out;
-//        `touch` finds the level of its bottom (feel.w, sandsim_digLevel in grid.wgsl). Its walls stand at
-//        DIG_SLOPE, so a hole that gets deeper also gets wider, as a real one does. What it takes is gone.
+//        the ground down to a bowl (sandsim_bowl) around the stroke, so deep that `volume` comes out; `touch`
+//        finds the level of its bottom (feel.w, sandsim_digLevel in grid.wgsl). Its walls stand as steep as
+//        the sand they lay bare can stand (feel.z above the ground water, whose level is feel.y), so a hole
+//        that gets deeper also gets wider, as a real one does. The spade takes only sand within its reach:
+//        where the bowl would leave a wall standing at the edge of its reach, it takes less. What it takes is gone.
 // pour:  [start xz, end xz] [radius, volume in m³ this step, 1, reach] [first, seed, unused]. The sand runs down
 //        until it rests: the ground fills up to a heap (sandsim_pile) whose flanks stand at the angle of repose
 //        and whose top is round over the width of the stream; `touch` finds the level of its top so that exactly
@@ -59,18 +61,32 @@ fn sandsim_segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 }
 
 // The bowl a spade leaves, as height above its bottom at distance d from the stroke, for a spade of
-// radius r: a floor of about 0.55 r, slightly dished, then walls at DIG_SLOPE (63°) with a rounded foot.
-// The outline wobbles a little with the angle (`wobble`, about 1), so a hole is not a turned cone.
-// Written out where it is used in loops (sandsim_digLevel), see the note at sandsim_opDelta.
+// radius r: a floor of about 0.55 r, slightly dished, then walls with a rounded foot. The outline wobbles a
+// little with the angle (`wobble`, about 1), so a hole is not a turned cone.
+// The walls stand as steep as the sand that they lay bare can stand, sandsim_strength in common.wgsl, at most
+// DIG_SLOPE (63 degrees): `slope` is that of the damp sand above the ground water, where capillary bridges
+// hold it together. Below the ground water the sand is saturated, the water seeps out of the cut and it
+// runs at half the angle of repose (DIG_SOAKED, 17 degrees): a spade digs no shaft into it, the walls flow
+// in as fast as it digs. sunk: how far the bottom lies below the ground water, m.
+// sandsim_bowlRise is written out where it is used in loops (sandsim_digLevel), see the note at sandsim_opDelta.
 const sandsim_DIG_SLOPE = 2.0;
+const sandsim_DIG_SOAKED = 0.3;
 const sandsim_DIG_FLOOR = 0.55;
 const sandsim_DIG_FOOT = 0.25;
-fn sandsim_bowl(d: f32, r: f32, wobble: f32) -> f32 {
+fn sandsim_bowlRun(d: f32, r: f32, wobble: f32) -> f32 {
   let x = d * wobble - sandsim_DIG_FLOOR * r;
   let e = sandsim_DIG_FOOT * r;
-  let soft = 0.5 * (x + sqrt(x * x + e * e));
   let base = 0.5 * (-sandsim_DIG_FLOOR * r + sqrt(sandsim_DIG_FLOOR * sandsim_DIG_FLOOR * r * r + e * e));
-  return sandsim_DIG_SLOPE * (soft - base) + 0.12 * d * d / r;
+  return 0.5 * (x + sqrt(x * x + e * e)) - base;
+}
+// Height of the wall above the bottom after a run `run` beyond the floor: soaked up to the ground water, damp above it.
+fn sandsim_bowlRise(run: f32, slope: f32, sunk: f32) -> f32 {
+  let wet = min(sandsim_DIG_SOAKED, slope);
+  return select(slope * run, max(wet * run, sunk + slope * (run - sunk / wet)), sunk > 0.0);
+}
+fn sandsim_bowl(d: f32, r: f32, wobble: f32, slope: f32, sunk: f32) -> f32 {
+  let dish = min(d, r);
+  return sandsim_bowlRise(sandsim_bowlRun(d, r, wobble), slope, sunk) + 0.12 * dish * dish / r;
 }
 fn sandsim_digWobble(q: vec2f, seed: f32) -> f32 {
   let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
@@ -158,7 +174,8 @@ fn sandsim_mound(d: vec2f, heading: vec2f, seed: f32, stretch: f32) -> f32 {
 }
 
 // Height change by operation k at p in metres. feel: what the tool meets at its
-// centre, see `feel` in grid.wgsl: moisture, looseness, gain, toes (a lump: the level of its top).
+// centre, see `feel` in grid.wgsl: moisture, looseness, gain, toes (a lump: the level of its top; a spade:
+// moisture, ground water level, slope of the walls, level of the bottom).
 // h: the height of the ground at p before the tools of this step.
 // Call it through sandsim_opCell. Called straight from a loop over the operations,
 // Chrome's D3D12 shader path (December 2026) returned 0 for every kind, so the fine
@@ -192,9 +209,10 @@ fn sandsim_opDelta(k: u32, p: vec2f, feel: vec4f, h: f32) -> f32 {
     change = sandsim_dent(r1, sandsim_BESIDE) - sandsim_dent(r0, sandsim_BESIDE) + c.x * sandsim_dent(r0, sandsim_AROUND);
   } else if (kind == sandsim_DIG) {
     // Down to the bowl whose bottom touch found (feel.w), within reach; nothing where the ground lies lower.
+    // feel.z: the slope of its damp walls, feel.y: the ground water level.
     let d = sandsim_segment(p, a.xy, a.zw);
     if (d > b.w) { return 0.0; }
-    let bowl = sandsim_bowl(d, b.x, sandsim_digWobble(p - 0.5 * (a.xy + a.zw), c.y));
+    let bowl = sandsim_bowl(d, b.x, sandsim_digWobble(p - 0.5 * (a.xy + a.zw), c.y), feel.z, feel.y - feel.w);
     return -max(h - (feel.w + bowl), 0.0);
   } else if (kind == sandsim_POUR) {
     // Up to the heap whose top touch found (feel.w), within reach; nothing where the ground lies higher.

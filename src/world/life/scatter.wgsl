@@ -24,8 +24,17 @@
 @group(0) @binding(6) var<storage, read_write> duneNear: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> duneFar: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> args: array<u32>;
+@group(0) @binding(9) var origin: texture_2d<f32>; // x: the undisturbed beach, see Sand.origin
 
 fn scatter_bed(xz: vec2f) -> f32 { return life_bed(heights, xz); }
+
+/**
+ * 1 where the sand the plants root in is still there, 0 where it has been dug away: a plant grows on the beach as
+ * the waves and the wind shape it, not at the bottom of a hole, where its sand and its roots went with the spade.
+ * Seagrass would otherwise sprout in a pit dug deeper than the sea bed it takes it for, and its leaves, which lie
+ * on the sand, would climb the walls.
+ */
+fn scatter_rooted(xz: vec2f, bed: f32) -> f32 { return smoothstep(0.3, 0.12, life_bed(origin, xz) - bed); }
 
 /** True where a stone covers the sand. */
 fn scatter_stone(xz: vec2f, bed: f32) -> bool {
@@ -119,7 +128,7 @@ fn scatter_grass(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     let depth = P.grass.z - bed;
     let deep = smoothstep(0.62, 0.95, depth);
     let noise = 0.62 * gnoise(xz * 0.115 + vec2f(7.1, 2.9)) + 0.38 * gnoise(xz * 0.41 + vec2f(2.3, 8.4));
-    let meadow = deep * smoothstep(-0.12, 0.16, noise + 0.22 * smoothstep(1.0, 2.2, depth) - 0.06);
+    let meadow = deep * smoothstep(-0.12, 0.16, noise + 0.22 * smoothstep(1.0, 2.2, depth) - 0.06) * scatter_rooted(xz, bed);
     let seed = life_hash(tile * 4099u + i * 31u + 7u) & 0xffffffu;
     let threshold = life_unit(seed + 3u) * 0.85;
     if (meadow <= threshold) { continue; }
@@ -185,7 +194,7 @@ fn scatter_dune(@builtin(global_invocation_id) gid: vec3u) {
     let rise = bed - P.grass.z;
     let high = smoothstep(0.62, 0.95, rise);
     let noise = 0.65 * gnoise(xz * 0.23 + vec2f(3.7, 1.2)) + 0.35 * gnoise(xz * 0.71 + vec2f(8.1, 4.4));
-    let cover = high * smoothstep(-0.28, 0.22, noise + 0.3 * smoothstep(0.95, 1.4, rise));
+    let cover = high * smoothstep(-0.28, 0.22, noise + 0.3 * smoothstep(0.95, 1.4, rise)) * scatter_rooted(xz, bed);
     let threshold = (f32(k) + life_unit(seed + 3u)) / 3.0;
     if (cover <= threshold) { continue; }
 

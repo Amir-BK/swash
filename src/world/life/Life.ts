@@ -464,7 +464,7 @@ export class Life {
     let scatterGroups = this.scatterGroups.get(heights);
     if (!scatterGroups) {
       const r = {
-        P: this.scatterParams, heights, solids: world.solids.texture, counts: this.counts, args: this.args,
+        P: this.scatterParams, heights, origin: world.sand.origin, solids: world.solids.texture, counts: this.counts, args: this.args,
         grassNear: this.lists.grassNear.buffer, grassFar: this.lists.grassFar.buffer, duneNear: this.lists.duneNear.buffer, duneFar: this.lists.duneFar.buffer,
       };
       scatterGroups = [this.k.grass.group(r), this.k.dune.group(r), this.k.finish.group(r)];

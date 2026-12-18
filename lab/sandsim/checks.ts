@@ -447,6 +447,51 @@ export function sandChecks(lab: CheckLab) {
     return out;
   }
 
+  /**
+   * As deep as a visitor can dig in one place: the spade pressed again and again (4 s on, 1 s off) for `seconds`, with
+   * the smallest usual spade and the largest, high on the beach and close to the sea, without waves. Per case the
+   * depth below the rim, how far the bottom lies below the ground water, the width at half depth and the slopes of
+   * the visible surface around it (degrees: 90th percentile and maximum), cm. docs/notes/sand-in-hand.md, 0g.
+   */
+  async function pit(seconds = 40): Promise<Record<string, unknown>> {
+    const keep = water.swellGain;
+    water.swellGain = 0;
+    const cases = [
+      { name: 'upper beach, spade 0.17 m', x: -6.0, high: 0.9, r: 0.17 },
+      { name: 'upper beach, spade 0.5 m', x: -2.5, high: 0.9, r: 0.5 },
+      { name: 'near the sea, spade 0.17 m', x: 1.0, high: 0.3, r: 0.17 },
+      { name: 'near the sea, spade 0.5 m', x: 4.5, high: 0.3, r: 0.5 },
+    ];
+    const out: Record<string, unknown> = {};
+    for (const c of cases) {
+      const z = await find(c.high, c.x);
+      await look(c.x, z);
+      const reach = 1.2 * c.r + 0.65;
+      const box = around(c.x, z, reach + 0.6);
+      const rim = (await Surface.take(lab, box)).height(c.x, z);
+      let n = 0;
+      lab.onStep(() => { if (n++ % 300 < 240) sand.brush({ mode: 'dig', x: c.x, z, radius: c.r, strength: 0.42 }); });
+      await lab.advance(seconds);
+      lab.onStep(null);
+      await lab.advance(5);
+      const s = await Surface.take(lab, box);
+      let bottom = 1e9;
+      for (let dz = -reach; dz <= reach; dz += 0.02) for (let dx = -reach; dx <= reach; dx += 0.02) bottom = Math.min(bottom, s.height(c.x + dx, z + dz));
+      const table = (await probe(device, sand.ground.read, c.x, z))[0];
+      // Width at half depth, along x.
+      const halfway = 0.5 * (rim + bottom);
+      let left = 0, right = 0;
+      while (left < reach + 0.6 && s.height(c.x - left, z) < halfway) left += 0.01;
+      while (right < reach + 0.6 && s.height(c.x + right, z) < halfway) right += 0.01;
+      out[c.name] = {
+        depth: round((rim - bottom) * 100), belowTable: round((table - bottom) * 100), width: round((left + right) * 100),
+        slopes: steepest(s, c.x, z, 0, reach + 0.5),
+      };
+    }
+    water.swellGain = keep;
+    return out;
+  }
+
   /** A deep hole near the sea and one high up, without waves: water in them every 5 s against the ground water table, cm. */
   async function hole(seconds = 40): Promise<Record<string, unknown>> {
     const keep = water.swellGain;
@@ -617,5 +662,5 @@ export function sandChecks(lab: CheckLab) {
     return { visible: visible.join(' '), main: main.join(' ') };
   }
 
-  return { tools, body, slopes, structures, hole, washout, wetting, drift, find, look, profile, take: (box?: Box) => Surface.take(lab, box) };
+  return { tools, body, slopes, structures, hole, pit, washout, wetting, drift, find, look, profile, take: (box?: Box) => Surface.take(lab, box) };
 }

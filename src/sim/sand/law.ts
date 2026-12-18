@@ -51,10 +51,13 @@ export const retained = (above: number): number => 0.0286 + 0.9714 * (1 + (3.5 *
 export const band = (above: number): number =>
   Math.min(retained(above), 0.9 + (0.7 - 0.9) * smoothstep(0.015, 0.1, above)) * (1 - smoothstep(0.45, 0.9, above));
 
-/** Moisture of the sand a cut lays bare `dug` m below the undisturbed surface; above: of the cut, above0: of the surface, over the ground water. */
+/**
+ * Moisture of the sand a cut lays bare `dug` m below the undisturbed surface; above: of the cut, above0: of the surface, over the ground water.
+ * Damp (at most 0.8) above the ground water, where its water is held under suction; soaked (1) below it.
+ */
 export function bare(above: number, above0: number, dug: number): number {
   const skin = 0.01 + 0.07 * smoothstep(0.3, 1.2, above0);
-  return Math.min(retained(above), 0.8) * smoothstep(skin, skin + 0.03, dug);
+  return Math.max(Math.min(retained(above), 0.8), smoothstep(0, -0.05, above)) * smoothstep(skin, skin + 0.03, dug);
 }
 
 // ----------------------------------------------------------------------------

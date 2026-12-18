@@ -105,10 +105,13 @@ fn sandsim_band(above: f32) -> f32 {
 // Moisture of the sand that a cut lays bare `dug` metres below the undisturbed surface: below a dry
 // skin, which is thicker high on the beach, the retention curve. above: height of the cut over the
 // ground water, above0: of the undisturbed surface. Dug 8 cm deep, 0.80 / 0.47 / 0.10 where the
-// surface lay 0.25 / 0.5 / 0.9 m above the ground water.
+// surface lay 0.25 / 0.5 / 0.9 m above the ground water. The capillary fringe just above the ground
+// water is nearly saturated too, but its water hangs in the pores under suction and holds the grains
+// together: it counts as damp (0.8). Below the ground water the pores are full under pressure, water
+// seeps out of the cut and the sand is soaked (1), as a hole that reaches the ground water shows.
 fn sandsim_bare(above: f32, above0: f32, dug: f32) -> f32 {
   let skin = 0.01 + 0.07 * smoothstep(0.3, 1.2, above0);
-  return min(sandsim_retained(above), 0.8) * smoothstep(skin, skin + 0.03, dug);
+  return max(min(sandsim_retained(above), 0.8), smoothstep(0.0, -0.05, above)) * smoothstep(skin, skin + 0.03, dug);
 }
 
 // Wet sand far above the ground water, 0..1: there water only soaks downward, and the downward
