@@ -28,6 +28,8 @@ interface Dial { key: DialKey; element: HTMLButtonElement; value: HTMLElement; u
 
 export class PhotoBar {
   readonly element: HTMLElement;
+  /** The key caps in the top left corner; null without a mouse. */
+  readonly legend: HTMLElement | null;
   private readonly tooltip: Tooltip;
   private readonly dials: Dial[] = [];
   private readonly timeButton: HTMLButtonElement;
@@ -90,8 +92,8 @@ export class PhotoBar {
     this.details = this.buildDetails();
     this.status = h('div', { class: 'sw-camera__status', role: 'status', 'aria-live': 'polite' });
     this.mark = h('div', { class: 'sw-camera__mark', 'aria-hidden': 'true' });
-    const legend = usualDevice() === 'mouse' ? this.buildLegend() : null;
-    this.element = h('div', { class: 'sw-camera', hidden: !mode.active }, this.mark, this.status, legend, this.details, bar, this.tooltip.element);
+    this.legend = usualDevice() === 'mouse' ? this.buildLegend() : null;
+    this.element = h('div', { class: 'sw-camera', hidden: !mode.active }, this.mark, this.status, this.legend, this.details, bar, this.tooltip.element);
 
     signal.addEventListener('abort', mode.on((event) => this.changed(event)));
     addEventListener('keydown', (e) => this.key(e), { signal });

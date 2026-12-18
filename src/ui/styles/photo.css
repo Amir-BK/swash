@@ -233,6 +233,8 @@
 
 /* The visitor's own things step aside, the notes rise above the bar. */
 .sw-root--camera .sw-ring, .sw-root--camera .sw-hint { display: none !important; }
+/* Below the keys, which take the top left corner: --sw-legend-height is their height and a gap. */
+.sw-root--camera:not(.sw-root--hidden) .sw-stats { top: calc(var(--sw-margin) + var(--sw-safe-top) + var(--sw-legend-height, 0px)); }
 .sw-root--camera .sw-notes { bottom: calc(18px + 56px + 52px + var(--sw-safe-bottom)); }
 
 @media (pointer: coarse) {

@@ -576,6 +576,17 @@ export class Ui {
   private buildCamera(mode: PhotoMode): void {
     this.photoBar = new PhotoBar(this.context, mode, () => this.takePhoto());
     this.element.append(this.photoBar.element);
+    // The read-out of the timings shares the top left corner with the keys of the photo mode and moves below them.
+    // Their height follows the window, as their rows wrap, and is 0 while the photo mode is off or they fold away.
+    const { legend } = this.photoBar;
+    if (legend) {
+      const observer = new ResizeObserver(() => {
+        const height = legend.offsetHeight;
+        this.element.style.setProperty('--sw-legend-height', height ? `${height + 8}px` : '0px');
+      });
+      observer.observe(legend);
+      this.context.signal.addEventListener('abort', () => observer.disconnect());
+    }
   }
 
   /** Key P and the camera button: into the photo mode and out of it; without a camera the picture at once. */
