@@ -83,7 +83,8 @@ export class Water {
   readonly damp: PingPong;
   /** Drawn surface, rg32float (level, depth) with SURFACE_MIPS levels; fronts have faces here. */
   readonly surface: GPUTexture;
-  private readonly surfaceOld: GPUTexture;
+  /** Level and depth of free water after accounting for the space occupied by solids. */
+  private readonly freeWater: GPUTexture;
   /** Drawn surface before the fronts get their faces. Only exposed stone carries negative depth. */
   private readonly surfaceBase: GPUTexture;
   /** Per block of cells: highest and lowest level of its steep drops, steepest slope, facing angle. */
@@ -184,7 +185,7 @@ export class Water {
     this.load = new PingPong(device, { label: 'water.load', width: w, format: 'r32float' });
     this.surface = makeTexture(device, { label: 'water.surface', width: w, format: 'rg32float', mips: SURFACE_MIPS });
     for (let m = 0; m < SURFACE_MIPS; m++) this.surfaceLevels.push(this.surface.createView({ label: `water.surface.${m}`, baseMipLevel: m, mipLevelCount: 1 }));
-    this.surfaceOld = makeTexture(device, { label: 'water.surfaceOld', width: w, format: 'rg32float' });
+    this.freeWater = makeTexture(device, { label: 'water.free', width: w, format: 'rg32float' });
     this.surfaceBase = makeTexture(device, { label: 'water.surfaceBase', width: w, format: 'rg32float' });
     // Blocks of 28 to 38 cm: fine enough to follow a front, coarse enough to reach a metre behind it cheaply.
     this.frontBlock = size >= 1536 ? 8 : 4;
@@ -405,14 +406,15 @@ export class Water {
     pass.end();
     this.ledgerMap = this.ledgerBack.copy(encoder, this.ledger, this.frame++);
 
-    encoder.copyTextureToTexture({ texture: this.surface }, { texture: this.surfaceOld }, [n, n]);
     const post = encoder.beginComputePass({ label: 'surf', ...profiler?.pass('surf') });
-    k.damp.dispatch(post, this.bind(k.damp, `d${par(state)}${par(damp)}${sand.label}`, () => ({
+    k.damp.dispatch(post, this.bind(k.damp, `d${par(state)}${par(load)}${par(damp)}${sand.label}`, () => ({
       P: this.params[0], S: state.read, damp0: damp.read, damp1: damp.write, sandHeight: sand, linearClamp: this.sampler,
+      load: load.read, solids: this.solids, freeOut: this.freeWater,
     })), n, n);
     damp.swap();
-    k.compose.dispatch(post, this.bind(k.compose, `o${par(state)}${par(load)}${sand.label}`, () => ({
-      P: this.params[0], S: state.read, sandHeight: sand, load: load.read, baseOut: this.surfaceBase, surfOld: this.surfaceOld, linearClamp: this.sampler,
+    k.compose.dispatch(post, this.bind(k.compose, `o${par(state)}${sand.label}`, () => ({
+      P: this.params[0], S: state.read, sandHeight: sand, freeWater: this.freeWater, previous: this.surface,
+      baseOut: this.surfaceBase, linearClamp: this.sampler,
       frontOut: this.fronts,
     })), n, n);
     const blocks = this.fronts.width;

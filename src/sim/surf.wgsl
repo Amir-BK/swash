@@ -1,8 +1,9 @@
 // Once per frame after the solver: breaking, foam, drifting material
 // coordinates and the surface that gets rendered.
 //
-// The drawn surface takes four steps. compose smooths the solver's level lightly and hangs a
-// membrane inside exposed stones. The solver captures a bore as a step one or two cells wide, a wall of
+// Along with wetting the stones, damp finds the free surface above or below them.
+// compose smooths it lightly and extends it inside exposed stones at the contact line.
+// The solver captures a bore as a step one or two cells wide, a wall of
 // glass: compose also notes the steep drops per block of cells, spread finds the fronts among them
 // and marks where their faces go, and faces redistributes the jump over a face whose width
 // follows its height. On breaking waves a turbulent roller travels with the jump. faces
@@ -24,7 +25,7 @@
 @group(0) @binding(11) var surfOut: texture_storage_2d<rg32float, write>;
 @group(0) @binding(12) var slopeIn: texture_2d<f32>;
 @group(0) @binding(13) var slopeOut: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(14) var surfOld: texture_2d<f32>;
+@group(0) @binding(14) var freeWater: texture_2d<f32>;
 @group(0) @binding(15) var baseOut: texture_storage_2d<rg32float, write>;
 @group(0) @binding(16) var base: texture_2d<f32>;
 @group(0) @binding(17) var frontOut: texture_storage_2d<rgba16float, write>;
@@ -42,6 +43,9 @@
 @group(0) @binding(29) var rollerPrev: texture_2d<f32>;
 @group(0) @binding(30) var rollerOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(31) var roller: texture_2d<f32>;
+@group(0) @binding(32) var solids: texture_2d<f32>;
+@group(0) @binding(33) var freeOut: texture_storage_2d<rg32float, write>;
+@group(0) @binding(34) var previous: texture_2d<f32>;
 
 const DRY = 0.0004;
 const STONE_FILM = 0.004;
@@ -261,46 +265,57 @@ fn raft(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: 
   textureStore(raftOut, b, vec4f(r, 0.0));
 }
 
-// The solver raises the bed to the top of a grounded stone. A wave over that bed is
-// still open water, including its level, breaking front and foam. Only an exposed
-// part of the stone interrupts it. Leave a draining film to the wet rock material.
 fn on_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
   return s.w > textureSampleLevel(sandHeight, linearClamp, (vec2f(j) + 0.5) / size, 0.0).x + 0.015;
 }
 
-fn exposed_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
-  return s.x < STONE_FILM && on_stone(s, j, size);
+// The pressure head includes the displacement of moving and overhanging solids.
+// It can lie inside solid rock, especially while the bed rises after contact.
+// A free surface can only be below the underside or above the actual top.
+// Return the level, depth (negative inside a solid) and any runoff
+// wetting the rock from above, even a film too thin to draw as a sheet.
+fn free_column(i: vec2i, s: vec4f, sand: f32, raised: bool) -> vec3f {
+  let pressure = textureLoad(load, i, 0).x;
+  if (!raised && pressure == 0.0) { return vec3f(s.w + s.x, s.x, 0.0); }
+  let rock = textureLoad(solids, i, 0);
+  if (sand + s.x < rock.w) { return vec3f(sand + s.x, s.x, 0.0); }
+  let level = s.w + s.x + pressure;
+  // A second stone passing overhead does not obscure the water on a ledge.
+  let top = select(rock.y, rock.x, -rock.z <= level);
+  let depth = min(s.x, level - top);
+  return vec3f(level, select(-1.0, depth, depth >= STONE_FILM), max(depth, 0.0));
 }
 
 // Wet cells are lightly smoothed, dry cells next to water extend it into steep banks.
-// Inside exposed stone a membrane continues the water at the contact line. It relaxes
-// a little each frame and carries negative depth (-1 - depth) to stop the front there.
+// Extend the current water into exposed rock for the mesh and the slope filter.
+// Negative depth (-1 - depth) stops the breaking front at that contact line.
 fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
   let edge = vec2i(size) - 1;
-  let C = at(i);
-  let solid = exposed_stone(C, i, size);
+  let C = textureLoad(freeWater, i, 0).xy;
 
-  if (C.x > DRY && !solid) {
+  if (C.y > DRY) {
     var z = 0.0;
     var h = 0.0;
     var w = 0.0;
     for (var y = -1; y <= 1; y++) {
       for (var x = -1; x <= 1; x++) {
-        let j = i + vec2i(x, y);
-        let s = at(j);
-        if (s.x > DRY && !exposed_stone(s, j, size)) {
+        let j = clamp(i + vec2i(x, y), vec2i(0), edge);
+        let s = textureLoad(freeWater, j, 0).xy;
+        // A sheet spilling from above this column is not part of its surface.
+        if (s.y > DRY && s.x - s.y <= C.x) {
           let k = f32((2 - abs(x)) * (2 - abs(y)));
-          z += k * (s.x + s.w + textureLoad(load, clamp(j, vec2i(0), edge), 0).x);
-          h += k * s.x;
+          z += k * s.x;
+          h += k * s.y;
           w += k;
         }
       }
     }
     // At a ledge the neighbouring water can be much deeper and lower. Smooth
     // the level, but measure the sheet from the actual lip of the stone.
-    if (on_stone(C, i, size)) {
-      let sheet = max(z / w - C.w, STONE_FILM);
-      return vec2f(C.w + sheet, sheet);
+    if (on_stone(at(i), i, size)) {
+      let lip = C.x - C.y;
+      let sheet = max(z / w - lip, STONE_FILM);
+      return vec2f(lip + sheet, sheet);
     }
     return vec2f(z / w, h / w);
   }
@@ -309,36 +324,36 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
   var z = 0.0;
   var h = 0.0;
   var w = 0.0;
-  if (solid) {
-    for (var k = 0; k < 8; k++) {
-      let near = clamp(i + ring[k], vec2i(0), edge);
-      let old = textureLoad(surfOld, near, 0).xy;
-      let s = at(near);
-      // Dry sand beside the stone does not pull the water down.
-      let share = select(1.0, 0.12, s.x <= DRY && !on_stone(s, near, size)) * select(0.7, 1.0, k < 4);
-      z += share * old.x;
-      h += share * old.y;
-      w += share;
-    }
-    return vec2f(z / w, -1.0 - h / w);
-  }
-
+  let solid = C.y < 0.0;
   for (var r = 1; r <= 2; r++) {
     for (var k = 0; k < 8; k++) {
-      let j = i + ring[k] * r;
-      let s = at(j);
-      if (s.x > 0.002 && !exposed_stone(s, j, size)) {
-        z += s.x + s.w;
-        h += s.x;
-        w += 1.0;
+      let j = clamp(i + ring[k] * r, vec2i(0), edge);
+      let s = textureLoad(freeWater, j, 0).xy;
+      if (s.y > 0.002 || (solid && s.y >= 0.0)) {
+        let share = select(1.0, 0.12, s.y <= DRY);
+        z += share * s.x;
+        h += share * s.y;
+        w += share;
       }
     }
-    if (w > 0.5) { break; }
+    if (w > 0.0) { break; }
+  }
+  if (solid && w == 0.0) {
+    // Beyond the contact line, relax the hidden interior as before. Only
+    // these cells, out of the mesh filter's reach, need the previous frame.
+    for (var k = 0; k < 8; k++) {
+      let near = clamp(i + ring[k], vec2i(0), edge);
+      let old = textureLoad(previous, near, 0).xy;
+      z += old.x;
+      h += old.y;
+    }
+    return vec2f(z / 8.0, -1.0 - h / 8.0);
   }
   let sand = textureSampleLevel(sandHeight, linearClamp, (vec2f(i) + 0.5) / size, 0.0).x;
-  if (w < 0.5) { return vec2f(sand, 0.0); }
+  if (w == 0.0) { return vec2f(sand, 0.0); }
   z /= w;
   h /= w;
+  if (solid) { return vec2f(z, -1.0 - h); }
   let bank = smoothstep(0.0, 0.03, sand - z);
   return vec2f(mix(sand, z, bank), h * bank);
 }
@@ -375,12 +390,16 @@ fn damp(@builtin(global_invocation_id) gid: vec3u) {
   let i = vec2i(gid.xy);
   let size = vec2f(textureDimensions(S));
   let edge = vec2i(size) - 1;
+  let C = at(i);
+  let sand = textureSampleLevel(sandHeight, linearClamp, (vec2f(i) + 0.5) / size, 0.0).x;
+  let raised = C.w > sand + 0.015;
+  let column = free_column(i, C, sand, raised);
+  textureStore(freeOut, i, vec4f(column.xy, 0.0, 0.0));
   var v = 0.0;
   if (P.reset == 0u) {
-    let C = at(i);
-    if (on_stone(C, i, size)) {
+    if (raised) {
       v = damp_dry(textureLoad(damp0, i, 0).x, P.frameDt);
-      if (C.x > DAMP_WET) { v = max(v, 1.0 + DAMP_FILM * smoothstep(DAMP_WET, 0.002, C.x)); }
+      if (column.z > DAMP_WET) { v = max(v, 1.0 + DAMP_FILM * smoothstep(DAMP_WET, 0.002, column.z)); }
       var ring = array<vec2i, 4>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1));
       for (var k = 0; k < 4; k++) {
         let j = clamp(i + ring[k], vec2i(0), edge);
@@ -450,15 +469,6 @@ fn front_pair(s: ptr<function, FrontSum>, a: vec2f, b: vec2f, axis: vec2f, dx: f
   (*s).dir += axis * d * abs(d);
 }
 
-// A cell of the next workgroup as compose would see it, roughly: unsmoothed, but enough to see a
-// step between the two.
-fn compose_guess(j: vec2i, size: vec2f) -> vec2f {
-  let s = at(j);
-  if (exposed_stone(s, j, size)) { return vec2f(s.w, -1.0); }
-  if (s.x <= DRY) { return vec2f(s.w, 0.0); }
-  return vec2f(s.x + s.w + textureLoad(load, j, 0).x, s.x);
-}
-
 // The surface before the faces, plus per block of cells the steep drops of water in it: highest
 // and lowest level involved, steepest slope, and the angle of the direction towards the low side.
 @compute @workgroup_size(8, 8)
@@ -477,17 +487,17 @@ fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   }
   front_cells[lid] = c;
   workgroupBarrier();
-  // Every cell pairs with its neighbours in +x and +z; beyond the workgroup with a rough guess.
+  // Every cell pairs with its neighbours in +x and +z. Across workgroups use the unsmoothed level.
   var s = FrontSum(-1e4, 1e4, 0.0, vec2f(0.0));
   let last = vec2i(size) - 1;
   if (i.x < last.x) {
     var r: vec2f;
-    if (local.x < 7u) { r = front_cells[lid + 1u]; } else { r = compose_guess(i + vec2i(1, 0), size); }
+    if (local.x < 7u) { r = front_cells[lid + 1u]; } else { r = textureLoad(freeWater, i + vec2i(1, 0), 0).xy; }
     front_pair(&s, c, r, vec2f(1.0, 0.0), P.dx);
   }
   if (i.y < last.y) {
     var r: vec2f;
-    if (local.y < 7u) { r = front_cells[lid + 8u]; } else { r = compose_guess(i + vec2i(0, 1), size); }
+    if (local.y < 7u) { r = front_cells[lid + 8u]; } else { r = textureLoad(freeWater, i + vec2i(0, 1), 0).xy; }
     front_pair(&s, c, r, vec2f(0.0, 1.0), P.dx);
   }
   let block = local.xy / FRONT_BLOCK;

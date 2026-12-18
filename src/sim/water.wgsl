@@ -3,7 +3,7 @@
 // Handles bores, run-up and drying without special cases.
 //
 // state: x = depth h, y = velocity through the +x face, z = velocity through the +z face,
-//        w = effective bed (sand or the top of grounded solids)
+//        w = effective bed (sand plus immersed rock thickness, or the top of a grounded foot)
 // Requires WORLD_WGSL (app/contracts.ts), LongWaves.wgsl and SEA_WGSL (ocean/seaSample.ts).
 
 const DRY = 0.0004;
@@ -92,21 +92,33 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   let oldPress = textureLoad(loadIn, i, 0).x;
   let previous = s.w + oldPress;
 
-  var bed = select(sand, solid.y, solid.y > sand + 0.01);
+  // Contact belongs to a column, not to the whole rigid body. Closing the
+  // space under an overhang when the body came to rest lifted all the water
+  // there up the flank. Only the immersed thickness displaces water in a
+  // gap. Include it in the bed so face_depth sees the same head as gravity:
+  // excess water in a pocket can spill over the lip and drain.
+  let level = select(previous + s.x, P.seaLevel, P.reset != 0u);
+  var bed = sand;
   var press = 0.0;
-  if (solid.x > bed + 0.01) {
+  if (solid.y > sand + 0.01) {
+    if (solid.w <= sand + 0.03) {
+      bed = solid.y;
+    } else {
+      bed += max(min(solid.y, level) - solid.w, 0.0);
+    }
+  }
+  if (solid.x > max(solid.y, sand) + 0.01) {
     let bottom = -solid.z;
     if (bottom <= bed + 0.03) {
       bed = solid.x;
-    } else if (s.x > DRY || oldPress > 0.0) {
+    } else if (s.x > DRY || oldPress > 0.0 || P.reset != 0u) {
       // Floating, falling or carried: the submerged part lifts the pressure head.
-      press = clamp(min(solid.x, previous + s.x) - bottom, 0.0, 3.0);
+      press = clamp(min(solid.x, level) - max(bottom, solid.y), 0.0, 3.0);
     }
   }
   let stone = bed > sand;
   if (P.reset != 0u) {
-    press = 0.0;
-    s = vec4f(max(P.seaLevel - bed, 0.0), 0.0, 0.0, bed);
+    s = vec4f(max(P.seaLevel - bed - press, 0.0), 0.0, 0.0, bed);
   } else {
     let rate = 5.0 * P.frameDt;
     if ((stone && s.x > DRY) || press > 0.0 || oldPress > 0.0) {

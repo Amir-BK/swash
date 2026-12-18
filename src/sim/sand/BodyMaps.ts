@@ -1,7 +1,7 @@
 /**
  * Where solid bodies touch the sand: who moves, who lies still, and maps of their
- * undersides. The solids map of the water solver cannot serve here, it closes the
- * gap below resting bodies and is too coarse for a print. Bodies that never move,
+ * undersides. The water solver's map is too coarse for a print and has no
+ * separate underside for resting bodies. Bodies that never move,
  * the boulders, also get maps of their tops: they print nothing, see sandsim_FROZEN.
  */
 import { DOMAIN } from '../../app/contracts.ts';

@@ -125,12 +125,56 @@ export async function stoneContact(device: GPUDevice) {
   return { maxSpeed, maxLevelError, pass: maxSpeed < 1e-4 && maxLevelError < 1e-4 };
 }
 
+// A boulder comes to rest with its foot on the bed and its sides above the
+// water. The open space must not close when the body stops moving.
+export async function stoneOverhang(device: GPUDevice) {
+  const n = 256, bed = -0.12, top = 0.6;
+  const t = await bench(device, n, () => bed, (_x, _z, b) => Math.max(-b, 0),
+    (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 0.5 ? top : -1000);
+  t.water.seepGain = 0;
+  const sides: number[] = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const k = j * n + i;
+    if (Math.max(Math.abs(i + 0.5 - n / 2), Math.abs(j + 0.5 - n / 2)) * t.dx > 1.4) continue;
+    if (t.start[4 * k + 3] > 0) continue;
+    sides.push(k);
+  }
+  const place = async (resting: boolean) => {
+    for (const k of sides) t.bounds.set([top, resting ? top : -1000, resting ? -1000 : -0.2, 0.2], 4 * k);
+    device.queue.writeTexture({ texture: t.solids }, t.bounds, { bytesPerRow: n * 16 }, [n, n]);
+    await t.run(1 / 60, 2);
+  };
+  await place(false);
+  await place(true);
+  const state = await t.read(), surface = await t.read(t.water.surface);
+  let maxSpeed = 0, maxLevelError = 0;
+  for (const k of sides) {
+    maxSpeed = Math.max(maxSpeed, Math.abs(state[4 * k + 1]), Math.abs(state[4 * k + 2]));
+    maxLevelError = Math.max(maxLevelError, Math.abs(state[4 * k + 3] + state[4 * k]), Math.abs(surface[2 * k]));
+  }
+
+  // Under the middle of the foot is a closed pocket full of water. Another
+  // 15 cm above the stone must be able to leave across the surrounding lip.
+  const centre = n * (n / 2) + n / 2, roof = 0.2, gap = roof - bed;
+  t.bounds.set([top, top, -1000, roof], 4 * centre);
+  device.queue.writeTexture({ texture: t.solids }, t.bounds, { bytesPerRow: n * 16 }, [n, n]);
+  t.start.set([gap + 0.15, 0, 0, top - gap], 4 * centre);
+  t.write();
+  await t.run(1 / 60, 36);
+  const drained = await t.read();
+  const remaining = drained[4 * centre] - gap;
+  const volumeError = Math.abs(t.volume(drained) - t.volume(t.start));
+  return { maxSpeed, maxLevelError, remaining, volumeError,
+    pass: maxSpeed < 1e-4 && maxLevelError < 1e-4 && Math.abs(remaining) < 0.01 && volumeError < 1e-4 };
+}
+
 export async function runTests(n = 1024) {
   const { device } = await createGpu();
   device.addEventListener('uncapturederror', (e) => console.error('[gpu]', (e as GPUUncapturedErrorEvent).error.message));
   const out: Record<string, unknown> = {};
   out.stoneSurface = await stoneSurface(device);
   out.stoneContact = await stoneContact(device);
+  out.stoneOverhang = await stoneOverhang(device);
 
   // 1. Lake at rest over rough ground with islands.
   {

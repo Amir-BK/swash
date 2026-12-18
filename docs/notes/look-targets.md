@@ -318,7 +318,15 @@ To check the separation, sample the beach on high at 31.50 s along eight cross-s
 
 Watch the split slab at (-2.6, -11) from the beach. The incoming wave should spread over its low shelf, split around the higher part, then spill down the landward side. The rim of the submerged shelf should never show up as a step in the water. A real impact can still throw up water and foam, as in [these flume observations of flow around boulders](https://onlinelibrary.wiley.com/doi/full/10.1002/esp.4870).
 
-The solver uses the top of a grounded rock as the bed. Water can cross a step once it clears that bed, as in [Chentanez and Müller, section 2.1.4](https://matthias-research.github.io/pages/publications/hfFluid.pdf). The drawn surface used to extend the surrounding water slowly through the entire rock footprint, even where the solver already had water over it. That left a hollow behind the rising wave. Only exposed rock and runoff thinner than 4 mm now use that extension. Over a wet ledge the breaking face can take up the drop in water depth, while the drop in the bed itself stays in place. The water lab's `stoneSurface` checks both a lake covering a ledge and a sheet spilling off it.
+Where rock touches sand, the solver uses its top as the bed. Water can cross a step once it clears that bed, as in [Chentanez and Müller, section 2.1.4](https://matthias-research.github.io/pages/publications/hfFluid.pdf). The drawn surface used to extend the surrounding water slowly through the entire rock footprint, even where the solver already had water over it. That left a hollow behind the rising wave. Only exposed rock and runoff thinner than 4 mm now use that extension. Over a wet ledge the breaking face can take up the drop in water depth, while the drop in the bed itself stays in place. The water lab's `stoneSurface` checks both a lake covering a ledge and a sheet spilling off it.
+
+### 7.5 Water under overhangs
+
+Set a boulder down in shallow swash. The water should stay low under its projecting sides as the foot settles. The solids map used to close the gap under the whole boulder at rest, lifting the water there up the sides. Each column now keeps the underside. Where the gap exceeds 3 cm, only the immersed thickness of the resting rock raises the effective bed. Both gravity and flow over a lip use that bed. The water lab's `stoneOverhang` checks for a still waterline through contact and for excess water draining from a filled pocket.
+
+The pressure head can lie inside the stone. The surface pass finds free water below the underside or above the top before smoothing. It extends the current waterline into the rock at the edge, using the previous frame only deeper inside. A sheet spilling off a high ledge no longer pulls the lower surface up to meet it.
+
+On the beach at high quality, drop `boulder_turtle` from 22 cm at (-4, -2.1) with yaw 0.12 radians at 29.63 s. One second later the largest drop in `surface.x` from the rock footprint to an adjacent open cell fell from 46 cm to 2.4 cm in this view.
 
 ## 8 Under water
 

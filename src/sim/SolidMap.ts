@@ -20,12 +20,12 @@ struct V { @builtin(position) pos: vec4f, @location(0) y: f32 }
   let q = w.xz / ${DOMAIN}.0 * 2.0;
   return V(vec4f(q.x, -q.y, 0.5, 1.0), w.y);
 }
-// What rests on the ground is a wall down to the sand. Were the gap under its bulging flanks
-// left open, water would be squeezed in and out of it all the time.
+// Keep the underside even at rest. The foot can be grounded while water
+// still has room under the projecting sides of the very same boulder.
 override RESTS = false;
 @fragment fn fs(v: V) -> @location(0) vec4f {
   // The colour channels blend by maximum, so the moving body's bottom is negated.
-  if (RESTS) { return vec4f(v.y, v.y, -1000.0, -1000.0); }
+  if (RESTS) { return vec4f(v.y, v.y, -1000.0, v.y); }
   return vec4f(v.y, -1000.0, -v.y, v.y);
 }`;
 
