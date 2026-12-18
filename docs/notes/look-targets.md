@@ -196,6 +196,16 @@ Drying at one point, relative to the same sand before the wave: under water 0.43
 | In thick foam | dark pits with a bright rim and shaded core; in shadow blue with light rims |
 | At stones | collar of foam, tails of 0.5-1.5 m in the backwash (e) |
 
+### 5.1 From foam density to visible cover
+
+Follow the same patch from the roller into the backwash. The fresh crest has bright mounds. Between them there are thinner bubble rafts. Water shows first in the centres of cells, then through breaks in their walls. The last clusters sit on wet sand. Compare [a retreating wave](https://commons.wikimedia.org/wiki/File:Bubble_Universe.jpg) with [a close view at Karekare](https://commons.wikimedia.org/wiki/File:Bubbles_in_sea_foam_on_Karekare_beach.jpg). [Callaghan et al.](https://journals.ametsoc.org/view/journals/phoc/43/6/jpo-d-12-0148.1.xml) describe the effect of replenishment by bubbles rising from below on foam lifetime.
+
+[Houdini Whitewater](https://www.sidefx.com/docs/houdini/fluid/sopwhitewater) pushes particles apart to open cells. [World of Warships](https://media.gdcvault.com/gdc2018/presentations/Kryachko_Yury_SeaUpToHorizon.pdf#page=88) resolves a density field into detailed cover and relief. Swash packs groups of openings once at load time and carries their pattern in two overlapping phases of the foam drift. The same thickness field controls displacement, exposed bubbles, coverage and self-shadow. When openings get smaller than a pixel, the shader averages the bubble response over the unresolved variation.
+
+The density in the solver measures the amount of foam. In `foam_profile`, extra foam builds up on ridges faster than it fills gaps. At density 1 over water at least 5 cm deep, the mean and standard deviation of the thickness parameter are about 0.86 and 0.54. For a standard normal lace field this gives about 68% fine foam on average, with bubbles still visible in the gaps. This is a shader calibration for `foam_fine`, before bubble walls, lighting and perspective.
+
+Water shows through a single layer of bubbles even when they cover the whole surface ([Whitlock et al., 1982](https://web.gps.caltech.edu/~vijay/Papers/BRDF/whitlock-etal-82.pdf)). In `foam_scatter`, the fine foam returns a larger fraction of light with increasing optical thickness. The shader uses a two-flux approximation scaled to reach the original closed-foam brightness at five scattering lengths. It applies the same response to resolved bubbles and to the table baked for distant foam.
+
 ## 6 Sand
 
 | Quantity | Value |

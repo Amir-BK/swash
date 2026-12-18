@@ -38,7 +38,7 @@ export interface WaterTextures {
   surface: GPUTexture;
   /** rgba16float: velocity x, velocity z (cell centred), breaking 0..1, d(surface)/dt. */
   flow: GPUTexture;
-  /** rgba16float: foam density (1 = closed cover, up to 2 = thick), aeration, turbidity, elevation up to which solids are wet. */
+  /** rgba16float: foam density (bulk amount up to 2, independent of coverage), aeration, turbidity, elevation up to which solids are wet. */
   foam: GPUTexture;
   /** rgba32float: drift of material coordinates since the last reset, phase A xz and phase B xz, in metres. */
   drift: GPUTexture;
