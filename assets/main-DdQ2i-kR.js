@@ -5418,13 +5418,13 @@ fn solid_light(heights: texture_2d<f32>, surf: texture_2d<f32>, foam: texture_2d
 `,GM=`// The water surface: refraction, absorption, reflection, foam.
 // Requires frame, common, sea (ocean/seaSample.ts), shadow, caustic, sand, ocean and noise libraries.
 
-struct Surface { level: f32, depth: f32, slope: vec2f, variance: f32, k: f32, ripple: f32 }
+struct Surface { level: f32, depth: f32, slope: vec2f, roller: vec2f, variance: f32, k: f32, ripple: f32 }
 
 // \`ground\`: the ground beyond the square at xz, bed_farAt (the vertices read it, see water_ground).
 fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f32>, smp: sampler, xz: vec2f, footprint: f32, ground: f32) -> Surface {
   let uv = domain_uv(xz);
   let a = sample_smooth(surf, smp, uv).xy;
-  let s = sample_smooth(slopes, smp, uv).xy;
+  let s = sample_smooth(slopes, smp, uv);
   let k = domain_mask(xz);
   // The swell beyond the square, needed only where the simulation does not reach.
   var far = vec4f(0.0);
@@ -5435,7 +5435,8 @@ fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f
   r.level = mix(sea, a.x, k);
   r.depth = a.y;
   if (k < 1.0) { r.depth = mix(sea - ground, a.y, k); }
-  r.slope = mix(far.yz, s, k);
+  r.slope = mix(far.yz, s.xy, k);
+  r.roller = s.zw * k;
   r.variance = far.w * (1.0 - k);
   // Short waves ride on the swell. On the face it turns forward the water converges and bunches
   // them up, behind the crest it spreads and smooths them out (hydrodynamic modulation, about 10 %
@@ -5737,7 +5738,13 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   // surface: rise is the change of the level at a fixed place, the slope adds the climb on the way.
   let v = textureSampleLevel(flow, smp, domain_uv(w), 0.0) * s.k;
   let climb = clamp(v.w + dot(v.xy, s.slope), -0.6, 0.6);
-  let motion = vec3f(v.x, climb, v.y) * frame_lens().z * smoothstep(0.02, 0.2, white.w);
+  // On the moving face the crest carries the pattern, even where the current is
+  // still seaward. A translating profile has no climb in its own frame.
+  let steep = length(s.slope);
+  let run = -s.slope * (s.roller.y / max(steep, 0.01));
+  let follow = 0.85 * smoothstep(0.0, 0.45, s.roller.x) * smoothstep(0.1, 0.35, steep);
+  let velocity = mix(vec3f(v.x, climb, v.y), vec3f(run.x, 0.0, run.y), follow);
+  let motion = velocity * frame_lens().z * smoothstep(0.02, 0.2, white.w);
 
   // At night the plankton of the lagoon glows where the water is stirred (frame_mood().z, world/camp): in the foam of
   // the lapping waves and of the reef, and wherever the visitor wades or something falls in. Points of blue light
@@ -7672,6 +7679,12 @@ fn spray_drop_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
   if (kind < SPRAY_MIST) { opacity *= smoothstep(90.0, 45.0, radius); }
   if (kind == SPRAY_SAND) { opacity *= smoothstep(p.life, p.life - 0.35, p.age); }
   if (kind == SPRAY_SHEAF) { opacity *= smoothstep(p.life, p.life - 0.3, p.age); }
+  if (kind == SPRAY_VEIL) {
+    // A torn sheet emerges from the water over several frames and rejoins it on
+    // landing. The sprite corners can still stick out when its centre is submerged.
+    let level = textureSampleLevel(surface, smp, p.pos.xz / V.domain + 0.5, 0.0).x;
+    opacity *= smoothstep(0.0, 0.045, p.age) * smoothstep(-0.3, 0.8, (p.pos.y - level) / p.radius);
+  }
   var heapFlag = 0u;
   var heapNormal = vec3f(0.0, 1.0, 0.0);
   if (kind == SPRAY_HEAP) {
@@ -8383,6 +8396,7 @@ struct SprayOrder { a: vec4f, b: vec4f, c: vec4f, d: vec4f, e: vec4f, f: vec4f, 
 @group(0) @binding(10) var solids: texture_2d<f32>;
 @group(0) @binding(11) var sand: texture_2d<f32>;
 @group(0) @binding(12) var sandState: texture_2d<f32>;
+@group(0) @binding(13) var slope: texture_2d<f32>;
 
 const ORDER_CROWN = 0.0;
 const ORDER_JET = 1.0;
@@ -8906,8 +8920,9 @@ fn spray_level(xz: vec2f) -> f32 { return textureSampleLevel(surface, smp, xz / 
 fn spray_events(rate: f32, most: u32) -> u32 { return min(u32(rate + spray_rand()), most); }
 
 // Water squeezed out at one spot. The parcels leave together, the fast ones thin, the slow ones
-// broad, so they grow into a pointed tongue that tears and falls back.
-fn spray_tongue(foot: vec3f, vel: vec3f, width: f32, air: f32) {
+// broad, so they grow into a pointed tongue that tears and falls back. They share the
+// motion of their base. A stone stands still, a roller carries even the slow parts along.
+fn spray_tongue(foot: vec3f, carrier: vec3f, vel: vec3f, width: f32, air: f32) {
   let speed = length(vel);
   let parts = 4u + u32(spray_rand() * 3.0);
   for (var c = 0u; c < parts; c++) {
@@ -8915,7 +8930,7 @@ fn spray_tongue(foot: vec3f, vel: vec3f, width: f32, air: f32) {
     let v = vel * mix(0.28, 1.0, k) + spray_ball() * 0.05 * speed;
     let w = width * mix(1.0, 0.30, pow(k, 0.8)) * mix(0.8, 1.2, spray_rand());
     let at = foot + spray_ball() * vec3f(0.8, 0.1, 0.8) * width * (1.0 - k);
-    spray_scrap(at, v, v, w, w * mix(1.1, 1.8, spray_rand()), 0.13 * speed, air, 0.13 + 0.14 * length(v) * mix(0.7, 1.15, spray_rand()));
+    spray_scrap(at, carrier + v, v, w, w * mix(1.1, 1.8, spray_rand()), 0.13 * speed, air, 0.13 + 0.14 * length(v) * mix(0.7, 1.15, spray_rand()));
   }
 }
 
@@ -8947,9 +8962,10 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
   let uv = xz / F.domain + 0.5;
   if (any(uv < vec2f(0.02)) || any(uv > vec2f(0.98))) { return; }
   let f = textureSampleLevel(flow, smp, uv, 0.0);
+  let roll = textureSampleLevel(slope, smp, uv, 0.0).zw;
   let speed = length(f.xy);
   // Calm water ends here: no breaking, no strong current.
-  if (f.z < 0.05 && speed < 0.5) { return; }
+  if (f.z < 0.05 && speed < 0.5 && roll.x < 0.01) { return; }
   let s = textureSampleLevel(surface, smp, uv, 0.0).xy;
   if (s.y < 0.006) { return; }
   let area = (5.0 + 129.0 * au.x * au.x) * (5.0 + 129.0 * au.y * au.y) * 4.0 / (n * n);
@@ -9003,7 +9019,7 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
         // Small stones give flicks only, no sheet of water.
         if (spray_rand() < smoothstep(0.0, 0.3, face)) {
           let width = mix(0.026, 0.070, spray_rand()) * (0.5 + 0.4 * into) * coarse * mix(0.5, 1.0, face);
-          spray_tongue(base, vel, width, 0.8);
+          spray_tongue(base, vec3f(0.0), vel, width, 0.8);
         }
         spray_flicks(base, vel * mix(0.9, 1.15, face), u32(spray_rand() * mix(3.0, 12.0, tall) * mix(0.3, 1.0, face)), 0.0021 * sqrt(coarse), 0.16);
       }
@@ -9021,36 +9037,37 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
       let flat = dir * past * mix(0.55, 1.0, spray_rand()) - wall * past * mix(0.0, 0.35, spray_rand());
       let vel = vec3f(flat.x, up, flat.y);
       if (spray_rand() < smoothstep(0.0, 0.3, face)) {
-        spray_tongue(base, vel, mix(0.012, 0.034, spray_rand()) * (0.6 + 0.35 * past) * coarse * mix(0.5, 1.0, face), 0.85);
+        spray_tongue(base, vec3f(0.0), vel, mix(0.012, 0.034, spray_rand()) * (0.6 + 0.35 * past) * coarse * mix(0.5, 1.0, face), 0.85);
       }
       spray_flicks(base, vel, u32(spray_rand() * mix(1.5, 3.0, face)), 0.0017 * sqrt(coarse), 0.14);
     }
     return;
   }
 
-  // Spilling crests and bores. The water inside a bore that meets the backwash hardly moves, so
-  // its strength is read from the surface: height of the jump and speed of the front.
-  if (f.z < 0.05) { return; }
+  // The aerated roller ejects spray from its bulges. The raw rise is concentrated at the
+  // toe, where dividing it by the slope of the much wider drawn face overestimates speed.
+  if (roll.x < 0.01) { return; }
   let west = spray_level(xz - vec2f(0.1, 0.0));
   let east = spray_level(xz + vec2f(0.1, 0.0));
   let north = spray_level(xz - vec2f(0.0, 0.1));
   let south = spray_level(xz + vec2f(0.0, 0.1));
-  let slope = vec2f(east - west, south - north) / 0.2;
-  let steep = length(slope);
+  let gradient = vec2f(east - west, south - north) / 0.2;
+  let steep = length(gradient);
   if (steep < 0.04) { return; }
-  let run = -slope / steep;
+  let run = -gradient / steep;
   let jump = clamp(spray_level(xz - run * 0.24) - spray_level(xz + run * 0.24), 0.0, 1.2);
   let drive = sqrt(9.81 * jump);
-  let front = clamp(max(f.w, 0.0) / steep, 0.4 * drive, 2.2 * drive);
-  let power = f.z * smoothstep(0.035, 0.22, jump) * smoothstep(0.01, 0.06, s.y) * smoothstep(0.03, 0.4, f.w);
+  let front = roll.y;
+  let carrier = vec3f(run.x, 0.0, run.y) * front;
+  let power = roll.x * smoothstep(0.08, 0.85, roll.x) * smoothstep(0.035, 0.22, jump) * feed;
   if (power < 0.003) { return; }
-  for (var c = spray_events(budget * 2000.0 * power, 4u); c > 0u; c--) {
+  for (var c = spray_events(budget * 650.0 * power, 4u); c > 0u; c--) {
     let turn = spray_gauss() * 0.4;
     let d = vec2f(run.x * cos(turn) - run.y * sin(turn), run.x * sin(turn) + run.y * cos(turn));
     let up = drive * mix(0.22, 1.05, pow(spray_rand(), 2.0)) + 0.10;
-    let vel = vec3f(d.x, 0.0, d.y) * front * mix(0.9, 1.2, spray_rand()) + vec3f(0.0, up, 0.0);
-    spray_tongue(base, vel, mix(0.007, 0.030, pow(spray_rand(), 2.5)) * (0.6 + 0.45 * drive) * coarse, 0.9);
-    spray_flicks(base, vel * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
+    let kick = vec3f(d.x, 0.0, d.y) * drive * mix(0.05, 0.4, spray_rand()) + vec3f(0.0, up, 0.0);
+    spray_tongue(base, carrier, kick, mix(0.007, 0.030, pow(spray_rand(), 2.5)) * (0.6 + 0.45 * drive) * coarse, 0.9);
+    spray_flicks(base, carrier + kick * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
   }
   let gust = length(F.wind);
   if (spray_rand() < F.gain * 10.0 * power * smoothstep(0.12, 0.5, jump) * (0.4 + 0.3 * max(gust - 3.0, 0.0)) * area * F.dt) {
@@ -9133,7 +9150,7 @@ fn veil_shrink(@builtin(global_invocation_id) id: vec3u) {
   let s = textureLoad(veilIn, p, 0) + textureLoad(veilIn, p + vec2i(1, 0), 0) + textureLoad(veilIn, p + vec2i(0, 1), 0) + textureLoad(veilIn, p + vec2i(1, 1), 0);
   textureStore(veilOut, id.xy, s * 0.25);
 }
-`;function cF(e){let t=Math.log2(512)+1,n=e.createTexture({label:`spray.veil`,size:[512,512],format:`rgba8unorm`,mipLevelCount:t,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}),r=e=>n.createView({baseMipLevel:e,mipLevelCount:1}),i=new O5(e,{label:`spray.veil`,code:sF,entry:`veil_make`}),a=new O5(e,{label:`spray.veilMip`,code:sF,entry:`veil_shrink`});return w5(e,`spray.veil`,()=>{let n=e.createCommandEncoder({label:`spray.veil`}),o=n.beginComputePass();i.dispatch(o,i.group({veilOut:r(0)}),512,512);for(let e=1;e<t;e++)a.dispatch(o,a.group({veilIn:r(e-1),veilOut:r(e)}),512>>e,512>>e);o.end(),e.queue.submit([n.finish()])}),n}var lF=`rgba16float`,uF=`r8unorm`,dF=3072,fF=5120,pF=256,mF=13440,hF=8,gF=3,_F=class{device;capacity;landing;static landingWgsl=IM;surfGain=1;shutter=1/110;splashes;frame;view;land;pool;counts;args;landings;orders;sheets;readback;sampler;tiling;phase;veil;noShadow;dryState;background=null;shadeMap=null;copyPipeline;surface=null;sandHeight=null;inverse=new xn;clock=0;lastSheaf=-99;kernels;marks;draws=new Map;groups=new Map;ids=new WeakMap;nextId=1;index=0;flip=0;lastOrder=-99;lastLanding=-99;landed=-1;landingDrawn=-99;lastEye=new N(NaN,0,0);eyeVelocity=new N;constructor(e,t={}){this.device=e,this.capacity=t.capacity??49152,this.splashes=new tD(Math.min(12e3,this.capacity>>1));let n=t.landingSize??2048;this.landing={texture:rM(e,{label:`spray.landing`,width:n,format:lF,renderable:!0,storage:!1}),window:[0,0,t.landingExtent??9]};let{STORAGE:r,COPY_SRC:i,COPY_DST:a,INDIRECT:o}=GPUBufferUsage,s=(t,n,r)=>e.createBuffer({label:`spray.${t}`,size:n,usage:r});this.pool=[s(`a`,this.capacity*48,r|i),s(`b`,this.capacity*48,r|i)],this.counts=s(`counts`,16,r|i|a),this.args=s(`args`,64,r|o|i),this.landings=s(`landings`,131072,r),this.orders=s(`orders`,10752,r|a),this.sheets=s(`sheets`,1920,r|a),this.readback=new XM(e,16,`spray.counts`,5),this.sampler=e.createSampler({magFilter:`linear`,minFilter:`linear`}),this.tiling=e.createSampler({magFilter:`linear`,minFilter:`linear`,mipmapFilter:`linear`,addressModeU:`repeat`,addressModeV:`repeat`}),this.phase=aF(e),this.veil=cF(e),this.noShadow=e.createTexture({label:`spray.noShadow`,size:[1,1,2],format:`depth32float`,usage:GPUTextureUsage.TEXTURE_BINDING}),this.dryState=rM(e,{label:`spray.dryState`,width:1,format:`rgba16float`,storage:!1}),this.frame=new d5(e,`SprayFrame`,{eye:`vec3f`,dt:`f32`,window:`vec3f`,time:`f32`,wind:`vec2f`,domain:`f32`,gain:`f32`,capacity:`u32`,ringCapacity:`u32`,speckCapacity:`u32`,seed:`u32`,orderCount:`u32`,orderTotal:`u32`,grid:`u32`}),this.view=new d5(e,`SprayView`,{viewProj:`mat4x4f`,invViewProj:`mat4x4f`,shadow0:`mat4x4f`,shadow1:`mat4x4f`,eye:`vec3f`,focal:`f32`,sun:`vec3f`,shutter:`f32`,illuminance:`vec3f`,reactive:`f32`,ambient:`vec3f`,time:`f32`,ground:`vec3f`,right:`vec3f`,up:`vec3f`,eyeVelocity:`vec3f`,lens:`vec2f`,size:`vec2f`,shadowExtents:`vec2f`,sceneOffset:`vec2f`,domain:`f32`}),this.land=new d5(e,`SprayLandingFrame`,{window:`vec3f`,time:`f32`,ringCapacity:`u32`});let c=this.frame.wgsl+$P+oF,l=t=>new O5(e,{label:`spray.${t}`,code:c,entry:`spray_${t}`});this.kernels={begin:l(`begin`),move:l(`move`),emit:l(`emit`),surf:l(`surf`),finish:l(`finish`)};let u=m5(e,`spray.landing`,this.land.wgsl+sM+$P+tF),d=t=>x5(e,{label:`spray.${t}`,layout:`auto`,vertex:{module:u,entryPoint:`spray_${t}_vs`},primitive:{topology:`triangle-strip`},fragment:{module:u,entryPoint:`spray_${t}_fs`,targets:[{format:lF,blend:{color:{srcFactor:`one`,dstFactor:`one`},alpha:{operation:`max`,srcFactor:`one`,dstFactor:`one`}}}]}});this.marks={ring:d(`ring`),speck:d(`speck`)};let f=this.drawModule();this.copyPipeline=x5(e,{label:`spray.copy`,layout:`auto`,vertex:{module:f,entryPoint:`spray_copy_vs`},fragment:{module:f,entryPoint:`spray_copy_fs`,targets:[{format:lF}]}});for(let e of[!0,!1])for(let t of[`drop`,`sheet`,`shade`,`shadow`])this.later(t,e)}get alive(){let e=this.readback.latest;return e?Math.min(new Uint32Array(e)[0],this.capacity):0}get active(){return this.alive>0||this.splashes.busy||this.index-this.lastOrder<hF}burst(e){this.splashes.add(e)}clear(){this.splashes.clear(),this.device.queue.writeBuffer(this.counts,0,new Uint32Array(4))}setRandom(e){this.splashes.random=e}drawModule(){return m5(this.device,`spray.draw`,this.view.wgsl+sM+$P+nF+eF)}pipeline(e,t){return this.later(e,t)()}later(e,t){e===`shade`&&(t=!1);let n=`${e}${t}`,r=this.draws.get(n);if(r)return r;let i=this.drawModule(),a=GPUColorWrite.RED|GPUColorWrite.GREEN|GPUColorWrite.BLUE,o={srcFactor:`zero`,dstFactor:`one`},s={srcFactor:`dst`,dstFactor:`zero`},c=[e===`shade`?{format:uF,writeMask:GPUColorWrite.RED,blend:{color:s,alpha:o}}:e===`shadow`?{format:lF,writeMask:a,blend:{color:s,alpha:o}}:{format:lF,writeMask:a,blend:{color:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`},alpha:o}}];return t&&e!==`shade`&&c.push(e===`shadow`?{format:lF,writeMask:0}:{format:lF,writeMask:GPUColorWrite.ALPHA,blend:{color:{srcFactor:`one`,dstFactor:`one`},alpha:{srcFactor:`one`,dstFactor:`one`}}}),r=x5(this.device,{label:`spray.${e}`,layout:`auto`,vertex:{module:i,entryPoint:`spray_${e}_vs`},fragment:{module:i,entryPoint:`spray_${e}_fs`,targets:c},primitive:{topology:e===`sheet`?`triangle-list`:`triangle-strip`}}),this.draws.set(n,r),r}id(e){let t=this.ids.get(e);return t||this.ids.set(e,t=this.nextId++),t}bind(e,t,n){let r=e+t.map(e=>this.id(e)).join(`.`),i=this.groups.get(r);return i||(this.groups.size>96&&this.groups.clear(),this.groups.set(r,i=n())),i}step(e,t,n,r){let{device:i,splashes:a,kernels:o,frame:s,capacity:c,landing:l}=this;if(t<=0)return()=>void 0;let u=Math.min(t,.05),{eye:d,forward:f}=n;Number.isNaN(this.lastEye.x)||(this.eyeVelocity.set(d.x,d.y,d.z).sub(this.lastEye).divideScalar(t),this.eyeVelocity.length()>15&&this.eyeVelocity.set(0,0,0)),this.lastEye.set(d.x,d.y,d.z),a.collect(u),a.total>0&&(i.queue.writeBuffer(this.orders,0,a.orders,0,a.orderCount*28),this.lastOrder=this.index),this.clock=n.time,a.sheaves>0&&(this.lastSheaf=n.time),a.sheetCount>0&&i.queue.writeBuffer(this.sheets,0,a.sheets,0,a.sheetCount*20);let[,,p]=l.window,m=p/l.texture.width,h=Math.hypot(f.x,f.z)||1,g=p*.27,_=[Math.round((d.x+f.x/h*g)/m/32)*m*32,Math.round((d.z+f.z/h*g)/m/32)*m*32,p],v=_[0]!==l.window[0]||_[1]!==l.window[1];l.window=_,s.set({eye:d,dt:u,window:_,time:n.time,wind:n.wind,domain:72,gain:this.surfGain,capacity:c,ringCapacity:dF,speckCapacity:fF,seed:this.index*7919>>>0,orderCount:a.orderCount,orderTotal:a.total,grid:pF}).flush();let y=this.pool[this.flip],b=this.pool[1-this.flip],{surface:x,flow:S}=n.water;this.surface=x,this.sandHeight=n.sandHeight;let C=n.sandState??this.dryState,w={F:s,source:y,dest:b,counts:this.counts,args:this.args,landings:this.landings,orders:this.orders,smp:this.sampler,surface:x,flow:S,solids:n.solids,sand:n.sandHeight,sandState:C},T=[y,x,S,n.solids,n.sandHeight,C],E=e=>this.bind(e,T,()=>o[e].group(w)),D=this.active,O=e.beginComputePass({label:`spray.sim`,...r?.pass(`spray.sim`)});o.begin.dispatch(O,E(`begin`),1),D&&(O.setPipeline(o.move.pipeline),O.setBindGroup(0,E(`move`).value),O.dispatchWorkgroupsIndirect(this.args,0)),a.total>0&&o.emit.dispatch(O,E(`emit`),a.total),this.surfGain>0&&o.surf.dispatch(O,E(`surf`),pF,pF),o.finish.dispatch(O,E(`finish`),1),O.end(),this.flip=1-this.flip,this.drawLanding(e,n.time,v,r);let k=this.readback.copy(e,this.counts,this.index);return this.index++,()=>k?.()}drawLanding(e,t,n,r){let i=this.readback.latest;if(i){let e=new Uint32Array(i),n=e[1]+e[2];n!==this.landed&&(this.landed=n,this.lastLanding=t)}let a=t-this.lastLanding;if(!(a<1.6||a<66&&(n||t-this.landingDrawn>.4)))return;this.landingDrawn=t,this.land.set({window:this.landing.window,time:t,ringCapacity:dF}).flush();let o=e.beginRenderPass({label:`spray.landing`,...r?.pass(`spray.landing`),colorAttachments:[{view:this.landing.texture.createView(),loadOp:`clear`,storeOp:`store`,clearValue:[0,0,0,0]}]});for(let[e,t]of[[`ring`,32],[`speck`,48]]){let n=this.marks[e]();o.setPipeline(n),o.setBindGroup(0,this.bind(e,[],()=>this.device.createBindGroup({layout:n.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:this.land.buffer}},{binding:1,resource:{buffer:this.landings}}]}))),o.drawIndirect(this.args,t)}o.end()}draw(e,t,n,r,i){if(!this.active||!this.surface||!this.sandHeight)return;let{view:a,surface:o,sandHeight:s}=this,c=n.viewProj.elements,l=e=>new N(c[e],c[e+4],c[e+8]),u=new N(n.position.x,n.position.y,n.position.z),d=l(3).normalize(),f=e=>e.addScaledVector(d,-e.dot(d)),p=f(l(0)),m=f(l(1)),h=l(2),g=[t.color.width,t.color.height],{sun:_,illuminance:v,ambient:y,shadow:b}=r,x=r.ground??[.3,.265,.205].map((e,t)=>e*(v[t]*Math.max(_.y,0)+y[t])/Math.PI);a.set({viewProj:n.viewProj,invViewProj:this.inverse.copy(n.viewProj).invert(),eye:u,focal:m.length()*g[1]*.5,sun:_,shutter:this.shutter,illuminance:v,reactive:8,ambient:y,ground:x,right:p.normalize(),up:m.normalize(),eyeVelocity:this.eyeVelocity,lens:[h.dot(d),h.dot(u)+c[14]],size:g,domain:72,sceneOffset:t.sceneOffset??[0,0],shadowExtents:b?b.extents:[0,0],...b?{shadow0:b.matrices[0],shadow1:b.matrices[1]}:{}}).flush();let S=this.copyScene(e,t.color,i),C=this.pool[this.flip],w=b?.texture??this.noShadow,T={0:a,1:C,2:this.phase,3:this.sampler,4:w,5:t.depthScene,6:t.depthWater,7:this.sheets,8:S,9:o,10:this.veil,11:this.tiling,12:s},E=this.clock-this.lastSheaf<gF?this.shades(t.color):null;E&&(T[13]=E);let D=[C,w,t.depthScene,t.depthWater,S,o,s,...E?[E]:[]];if(E){let t=this.pipeline(`shade`,!1),n=e.beginRenderPass({label:`spray.shade`,...i?.pass(`spray.shade`),colorAttachments:[{view:E.createView(),loadOp:`clear`,clearValue:{r:1,g:1,b:1,a:1},storeOp:`store`}]});n.setPipeline(t),n.setBindGroup(0,this.bind(`shade`,D,()=>this.device.createBindGroup({layout:t.getBindGroupLayout(0),entries:[0,1,3,4,5,6,9,12].map(e=>({binding:e,resource:w===T[e]?w.createView({dimension:`2d-array`}):h5(T[e])}))}))),n.drawIndirect(this.args,16),n.end()}let O=e.beginRenderPass({label:`spray.draw`,...i?.pass(`spray.draw`),colorAttachments:[t.color,...t.motion?[t.motion]:[]].map(e=>({view:e.createView(),loadOp:`load`,storeOp:`store`}))}),k=(e,n)=>{let r=this.pipeline(e,!!t.motion);O.setPipeline(r),O.setBindGroup(0,this.bind(`${e}${!!t.motion}`,D,()=>this.device.createBindGroup({layout:r.getBindGroupLayout(0),entries:n.map(e=>({binding:e,resource:w===T[e]?w.createView({dimension:`2d-array`}):h5(T[e])}))})))};E&&(k(`shadow`,[0,13]),O.draw(3)),this.splashes.sheetCount>0&&(k(`sheet`,[0,3,4,5,6,7,8,9]),O.draw(mF,this.splashes.sheetCount)),k(`drop`,[0,1,2,3,4,5,6,8,9,10,11]),O.drawIndirect(this.args,16),O.end()}shades(e){let t=this.shadeMap;return t&&t.width===e.width&&t.height===e.height||(t?.destroy(),this.shadeMap=t=rM(this.device,{label:`spray.shadeMap`,width:e.width,height:e.height,format:uF,renderable:!0,storage:!1})),t}copyScene(e,t,n){let r=Math.max(1,t.width>>1),i=Math.max(1,t.height>>1),a=this.background;a&&a.width===r&&a.height===i||(a?.destroy(),this.background=a=rM(this.device,{label:`spray.background`,width:r,height:i,format:lF,renderable:!0,storage:!1}));let o=e.beginRenderPass({label:`spray.copy`,...n?.pass(`spray.copy`),colorAttachments:[{view:a.createView(),loadOp:`clear`,storeOp:`store`}]}),s=this.copyPipeline();return o.setPipeline(s),o.setBindGroup(0,this.bind(`copy`,[t],()=>this.device.createBindGroup({layout:s.getBindGroupLayout(0),entries:[{binding:0,resource:t.createView()},{binding:1,resource:this.sampler}]}))),o.draw(3),o.end(),a}destroy(){this.background?.destroy(),this.shadeMap?.destroy();for(let e of[...this.pool,this.counts,this.args,this.landings,this.orders,this.sheets])e.destroy();for(let e of[this.landing.texture,this.phase,this.veil,this.noShadow,this.dryState])e.destroy()}},vF=[64,36],yF=1024;function bF(e){return new d5(e,`UnderFrame`,{viewProj:`mat4x4f`,eye:`vec4f`,rayCorner:`vec4f`,rayRight:`vec4f`,rayDown:`vec4f`,forward:`vec4f`,sun:`vec4f`,sunlight:`vec4f`,skylight:`vec4f`,absorb:`vec4f`,scatter:`vec4f`,bed:`vec4f`,caustic:`vec4f`,size:`vec2f`,outSize:`vec2f`,sceneOffset:`vec2f`,jitter:`vec2f`,causticExtent:`f32`,causticGain:`f32`,shafts:`f32`,murk:`f32`,seaLevel:`f32`,dt:`f32`,index:`u32`,lineWidth:`f32`,focus:`f32`,aperture:`f32`})}var xF=1/52,SF=320,CF=[26,15],wF=1.25*xF,TF=2,EF=e=>{let t=Math.floor(e),n=e-t,r=e=>{let t=Math.sin(e*127.1)*43758.5453;return t-Math.floor(t)};return r(t)+(r(t+1)-r(t))*n*n*(3-2*n)},DF=class{capacity=SF;salt=[.37,.81];list=[];under=new Uint8Array(CF[0]*CF[1]).fill(TF);data=new Float32Array(SF*8);get count(){return this.list.length}clear(){this.list.length=0,this.under.fill(TF)}add(e,t,n,r,i){this.list.length<SF&&this.list.push({x:e,y:t,r:0,vx:0,vy:0,seed:Math.random()*100,wait:r,age:0,life:i,full:n,run:0})}spray(e,t=16/9){let n=Math.min(1,Math.max(0,e)),r=Math.max(1,Math.round((1+21*n)*(.7+.6*Math.random())));for(let e=0;e<r;e++){let e=Math.random()**3;this.add(Math.random()*t,Math.random(),(.28+(.45+1.1*n)*e)*xF,Math.random()*.12,1.4+2.2*Math.random()+.8*e)}}step(e,t,n,r,i){this.surface(t,n,r,i);let a=Math.hypot(n[0],n[1]),o=a>.001?[n[0]/a,n[1]/a]:[0,1],s=[];for(let t of this.list){if(t.wait>0){t.wait-=e;continue}t.age+=e;let n=Math.max(0,1-t.age/t.life);t.r=t.full*(.6+.4*Math.min(1,n/.35));let r=wF*(.72+.6*EF(t.y*9+t.seed)),i=a*Math.min(1,n*2)*(t.r*t.r-r*r)/(wF*wF),c=i>0?Math.min(.17*i**.8,.95):0,l=Math.hypot(t.vx,t.vy),u=l+(c-l)*(1-Math.exp(-e/(c>l?.14:.06))),d=.5*(EF(t.y*7.3+t.seed*3.1)-.5)+.3*(EF(t.y*23+t.seed)-.5),f=o[0]-o[1]*d,p=o[1]+o[0]*d,m=Math.hypot(f,p);if(t.vx=f/m*u,t.vy=p/m*u,t.x+=t.vx*e,t.y+=t.vy*e,t.run+=u*e,u>.05&&t.run>t.r*(1.6+2.2*EF(t.y*31+t.seed))){t.run=0;let e=t.r*(.16+.26*Math.random()**2);e>.12*xF&&s.push([t.x-t.vx/u*t.r*1.15+(Math.random()-.5)*t.r*.4,t.y-t.vy/u*t.r*1.15,e,0,.5+1.6*Math.random()]),t.full=Math.cbrt(Math.max(t.full**3-2*e**3,1e-12))}}for(let e of s)this.add(...e);this.merge(),this.list=this.list.filter(e=>(e.wait>0||e.age<e.life)&&e.full>0&&e.y-2*e.r<1&&e.y>-.1&&e.x>-.1&&e.x<t+.1)}merge(){let{list:e}=this;e.sort((e,t)=>e.x-t.x);for(let t=0;t<e.length;t++){let n=e[t];if(!(n.wait>0||n.full<=0))for(let r=t+1;r<e.length;r++){let t=e[r];if(t.x-n.x>.12)break;if(t.wait>0||t.full<=0)continue;let i=(n.r+t.r)*.82,a=t.x-n.x,o=t.y-n.y;if(a*a+o*o>i*i)continue;let s=n.r>=t.r?n:t,c=s===n?t:n;if(c.age<.25&&c.r<s.r*.45)continue;let l=s.full**3,u=c.full**3;if(s.x+=(c.x-s.x)*u/(l+u),s.y+=(c.y-s.y)*u/(l+u),s.full=Math.cbrt(l+u),s.age*=l/(l+u),c.full=0,c===n)break}}}surface(e,t,n,r){let[i,a]=CF;if(!n){this.under.fill(TF);return}let o=0;for(let r=0;r<a;r++)for(let s=0;s<i;s++){let c=r*i+s,l=(s+.5)/i,u=(r+.5)/a,d=+(n(l,u)<0);if(this.under[c]===1&&d===0){o++;let n=t[1]>=0?u:1-u,r=(l+(Math.random()-.5)/i)*e,s=u+(Math.random()-.5)/a;if(Math.random()<.2){let e=(.34+1.25*Math.random()**2.6)*xF;this.add(r,s,e,.3+.8*n+.35*Math.random(),1+3*Math.random()**1.3+20*e)}Math.random()<.022&&this.add(r,s,(1.5+.8*Math.random())*xF,.35+.6*n+.9*Math.random(),2.4+1.6*Math.random())}this.under[c]=d}o>i*3&&(this.salt[0]=Math.random(),this.salt[1]=Math.random()),r>0&&(this.list=this.list.filter(t=>n(t.x/e,t.y)>0))}write(e,t){let{data:n}=this,r=0;for(let e of this.list){if(e.wait>0||e.r<.05*xF)continue;let t=Math.hypot(e.vx,e.vy),i=Math.max(0,1-e.age/e.life);n.set([e.x,e.y,e.r,1+Math.min(t*2.4,1.2),t>1e-4?-e.vx/t:0,t>1e-4?-e.vy/t:-1,e.seed,Math.min(1,e.age/.2)*Math.min(1,i*1.6)],r*8),r++}return r&&e.queue.writeBuffer(t,0,n,0,r*8),r}},OF=`// Water on the glass in front of the camera. Prepended: UnderFrame, LensFrame, waterline.wgsl.
+`;function cF(e){let t=Math.log2(512)+1,n=e.createTexture({label:`spray.veil`,size:[512,512],format:`rgba8unorm`,mipLevelCount:t,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING}),r=e=>n.createView({baseMipLevel:e,mipLevelCount:1}),i=new O5(e,{label:`spray.veil`,code:sF,entry:`veil_make`}),a=new O5(e,{label:`spray.veilMip`,code:sF,entry:`veil_shrink`});return w5(e,`spray.veil`,()=>{let n=e.createCommandEncoder({label:`spray.veil`}),o=n.beginComputePass();i.dispatch(o,i.group({veilOut:r(0)}),512,512);for(let e=1;e<t;e++)a.dispatch(o,a.group({veilIn:r(e-1),veilOut:r(e)}),512>>e,512>>e);o.end(),e.queue.submit([n.finish()])}),n}var lF=`rgba16float`,uF=`r8unorm`,dF=3072,fF=5120,pF=256,mF=13440,hF=8,gF=3,_F=class{device;capacity;landing;static landingWgsl=IM;surfGain=1;shutter=1/110;splashes;frame;view;land;pool;counts;args;landings;orders;sheets;readback;sampler;tiling;phase;veil;noShadow;dryState;background=null;shadeMap=null;copyPipeline;surface=null;sandHeight=null;inverse=new xn;clock=0;lastSheaf=-99;kernels;marks;draws=new Map;groups=new Map;ids=new WeakMap;nextId=1;index=0;flip=0;lastOrder=-99;lastLanding=-99;landed=-1;landingDrawn=-99;lastEye=new N(NaN,0,0);eyeVelocity=new N;constructor(e,t={}){this.device=e,this.capacity=t.capacity??49152,this.splashes=new tD(Math.min(12e3,this.capacity>>1));let n=t.landingSize??2048;this.landing={texture:rM(e,{label:`spray.landing`,width:n,format:lF,renderable:!0,storage:!1}),window:[0,0,t.landingExtent??9]};let{STORAGE:r,COPY_SRC:i,COPY_DST:a,INDIRECT:o}=GPUBufferUsage,s=(t,n,r)=>e.createBuffer({label:`spray.${t}`,size:n,usage:r});this.pool=[s(`a`,this.capacity*48,r|i),s(`b`,this.capacity*48,r|i)],this.counts=s(`counts`,16,r|i|a),this.args=s(`args`,64,r|o|i),this.landings=s(`landings`,131072,r),this.orders=s(`orders`,10752,r|a),this.sheets=s(`sheets`,1920,r|a),this.readback=new XM(e,16,`spray.counts`,5),this.sampler=e.createSampler({magFilter:`linear`,minFilter:`linear`}),this.tiling=e.createSampler({magFilter:`linear`,minFilter:`linear`,mipmapFilter:`linear`,addressModeU:`repeat`,addressModeV:`repeat`}),this.phase=aF(e),this.veil=cF(e),this.noShadow=e.createTexture({label:`spray.noShadow`,size:[1,1,2],format:`depth32float`,usage:GPUTextureUsage.TEXTURE_BINDING}),this.dryState=rM(e,{label:`spray.dryState`,width:1,format:`rgba16float`,storage:!1}),this.frame=new d5(e,`SprayFrame`,{eye:`vec3f`,dt:`f32`,window:`vec3f`,time:`f32`,wind:`vec2f`,domain:`f32`,gain:`f32`,capacity:`u32`,ringCapacity:`u32`,speckCapacity:`u32`,seed:`u32`,orderCount:`u32`,orderTotal:`u32`,grid:`u32`}),this.view=new d5(e,`SprayView`,{viewProj:`mat4x4f`,invViewProj:`mat4x4f`,shadow0:`mat4x4f`,shadow1:`mat4x4f`,eye:`vec3f`,focal:`f32`,sun:`vec3f`,shutter:`f32`,illuminance:`vec3f`,reactive:`f32`,ambient:`vec3f`,time:`f32`,ground:`vec3f`,right:`vec3f`,up:`vec3f`,eyeVelocity:`vec3f`,lens:`vec2f`,size:`vec2f`,shadowExtents:`vec2f`,sceneOffset:`vec2f`,domain:`f32`}),this.land=new d5(e,`SprayLandingFrame`,{window:`vec3f`,time:`f32`,ringCapacity:`u32`});let c=this.frame.wgsl+$P+oF,l=t=>new O5(e,{label:`spray.${t}`,code:c,entry:`spray_${t}`});this.kernels={begin:l(`begin`),move:l(`move`),emit:l(`emit`),surf:l(`surf`),finish:l(`finish`)};let u=m5(e,`spray.landing`,this.land.wgsl+sM+$P+tF),d=t=>x5(e,{label:`spray.${t}`,layout:`auto`,vertex:{module:u,entryPoint:`spray_${t}_vs`},primitive:{topology:`triangle-strip`},fragment:{module:u,entryPoint:`spray_${t}_fs`,targets:[{format:lF,blend:{color:{srcFactor:`one`,dstFactor:`one`},alpha:{operation:`max`,srcFactor:`one`,dstFactor:`one`}}}]}});this.marks={ring:d(`ring`),speck:d(`speck`)};let f=this.drawModule();this.copyPipeline=x5(e,{label:`spray.copy`,layout:`auto`,vertex:{module:f,entryPoint:`spray_copy_vs`},fragment:{module:f,entryPoint:`spray_copy_fs`,targets:[{format:lF}]}});for(let e of[!0,!1])for(let t of[`drop`,`sheet`,`shade`,`shadow`])this.later(t,e)}get alive(){let e=this.readback.latest;return e?Math.min(new Uint32Array(e)[0],this.capacity):0}get active(){return this.alive>0||this.splashes.busy||this.index-this.lastOrder<hF}burst(e){this.splashes.add(e)}clear(){this.splashes.clear(),this.device.queue.writeBuffer(this.counts,0,new Uint32Array(4))}setRandom(e){this.splashes.random=e}drawModule(){return m5(this.device,`spray.draw`,this.view.wgsl+sM+$P+nF+eF)}pipeline(e,t){return this.later(e,t)()}later(e,t){e===`shade`&&(t=!1);let n=`${e}${t}`,r=this.draws.get(n);if(r)return r;let i=this.drawModule(),a=GPUColorWrite.RED|GPUColorWrite.GREEN|GPUColorWrite.BLUE,o={srcFactor:`zero`,dstFactor:`one`},s={srcFactor:`dst`,dstFactor:`zero`},c=[e===`shade`?{format:uF,writeMask:GPUColorWrite.RED,blend:{color:s,alpha:o}}:e===`shadow`?{format:lF,writeMask:a,blend:{color:s,alpha:o}}:{format:lF,writeMask:a,blend:{color:{srcFactor:`one`,dstFactor:`one-minus-src-alpha`},alpha:o}}];return t&&e!==`shade`&&c.push(e===`shadow`?{format:lF,writeMask:0}:{format:lF,writeMask:GPUColorWrite.ALPHA,blend:{color:{srcFactor:`one`,dstFactor:`one`},alpha:{srcFactor:`one`,dstFactor:`one`}}}),r=x5(this.device,{label:`spray.${e}`,layout:`auto`,vertex:{module:i,entryPoint:`spray_${e}_vs`},fragment:{module:i,entryPoint:`spray_${e}_fs`,targets:c},primitive:{topology:e===`sheet`?`triangle-list`:`triangle-strip`}}),this.draws.set(n,r),r}id(e){let t=this.ids.get(e);return t||this.ids.set(e,t=this.nextId++),t}bind(e,t,n){let r=e+t.map(e=>this.id(e)).join(`.`),i=this.groups.get(r);return i||(this.groups.size>96&&this.groups.clear(),this.groups.set(r,i=n())),i}step(e,t,n,r){let{device:i,splashes:a,kernels:o,frame:s,capacity:c,landing:l}=this;if(t<=0)return()=>void 0;let u=Math.min(t,.05),{eye:d,forward:f}=n;Number.isNaN(this.lastEye.x)||(this.eyeVelocity.set(d.x,d.y,d.z).sub(this.lastEye).divideScalar(t),this.eyeVelocity.length()>15&&this.eyeVelocity.set(0,0,0)),this.lastEye.set(d.x,d.y,d.z),a.collect(u),a.total>0&&(i.queue.writeBuffer(this.orders,0,a.orders,0,a.orderCount*28),this.lastOrder=this.index),this.clock=n.time,a.sheaves>0&&(this.lastSheaf=n.time),a.sheetCount>0&&i.queue.writeBuffer(this.sheets,0,a.sheets,0,a.sheetCount*20);let[,,p]=l.window,m=p/l.texture.width,h=Math.hypot(f.x,f.z)||1,g=p*.27,_=[Math.round((d.x+f.x/h*g)/m/32)*m*32,Math.round((d.z+f.z/h*g)/m/32)*m*32,p],v=_[0]!==l.window[0]||_[1]!==l.window[1];l.window=_,s.set({eye:d,dt:u,window:_,time:n.time,wind:n.wind,domain:72,gain:this.surfGain,capacity:c,ringCapacity:dF,speckCapacity:fF,seed:this.index*7919>>>0,orderCount:a.orderCount,orderTotal:a.total,grid:pF}).flush();let y=this.pool[this.flip],b=this.pool[1-this.flip],{surface:x,flow:S,slope:C}=n.water;this.surface=x,this.sandHeight=n.sandHeight;let w=n.sandState??this.dryState,T={F:s,source:y,dest:b,counts:this.counts,args:this.args,landings:this.landings,orders:this.orders,smp:this.sampler,surface:x,flow:S,slope:C,solids:n.solids,sand:n.sandHeight,sandState:w},E=[y,x,S,C,n.solids,n.sandHeight,w],D=e=>this.bind(e,E,()=>o[e].group(T)),O=this.active,k=e.beginComputePass({label:`spray.sim`,...r?.pass(`spray.sim`)});o.begin.dispatch(k,D(`begin`),1),O&&(k.setPipeline(o.move.pipeline),k.setBindGroup(0,D(`move`).value),k.dispatchWorkgroupsIndirect(this.args,0)),a.total>0&&o.emit.dispatch(k,D(`emit`),a.total),this.surfGain>0&&o.surf.dispatch(k,D(`surf`),pF,pF),o.finish.dispatch(k,D(`finish`),1),k.end(),this.flip=1-this.flip,this.drawLanding(e,n.time,v,r);let A=this.readback.copy(e,this.counts,this.index);return this.index++,()=>A?.()}drawLanding(e,t,n,r){let i=this.readback.latest;if(i){let e=new Uint32Array(i),n=e[1]+e[2];n!==this.landed&&(this.landed=n,this.lastLanding=t)}let a=t-this.lastLanding;if(!(a<1.6||a<66&&(n||t-this.landingDrawn>.4)))return;this.landingDrawn=t,this.land.set({window:this.landing.window,time:t,ringCapacity:dF}).flush();let o=e.beginRenderPass({label:`spray.landing`,...r?.pass(`spray.landing`),colorAttachments:[{view:this.landing.texture.createView(),loadOp:`clear`,storeOp:`store`,clearValue:[0,0,0,0]}]});for(let[e,t]of[[`ring`,32],[`speck`,48]]){let n=this.marks[e]();o.setPipeline(n),o.setBindGroup(0,this.bind(e,[],()=>this.device.createBindGroup({layout:n.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:this.land.buffer}},{binding:1,resource:{buffer:this.landings}}]}))),o.drawIndirect(this.args,t)}o.end()}draw(e,t,n,r,i){if(!this.active||!this.surface||!this.sandHeight)return;let{view:a,surface:o,sandHeight:s}=this,c=n.viewProj.elements,l=e=>new N(c[e],c[e+4],c[e+8]),u=new N(n.position.x,n.position.y,n.position.z),d=l(3).normalize(),f=e=>e.addScaledVector(d,-e.dot(d)),p=f(l(0)),m=f(l(1)),h=l(2),g=[t.color.width,t.color.height],{sun:_,illuminance:v,ambient:y,shadow:b}=r,x=r.ground??[.3,.265,.205].map((e,t)=>e*(v[t]*Math.max(_.y,0)+y[t])/Math.PI);a.set({viewProj:n.viewProj,invViewProj:this.inverse.copy(n.viewProj).invert(),eye:u,focal:m.length()*g[1]*.5,sun:_,shutter:this.shutter,illuminance:v,reactive:8,ambient:y,ground:x,right:p.normalize(),up:m.normalize(),eyeVelocity:this.eyeVelocity,lens:[h.dot(d),h.dot(u)+c[14]],size:g,domain:72,sceneOffset:t.sceneOffset??[0,0],shadowExtents:b?b.extents:[0,0],...b?{shadow0:b.matrices[0],shadow1:b.matrices[1]}:{}}).flush();let S=this.copyScene(e,t.color,i),C=this.pool[this.flip],w=b?.texture??this.noShadow,T={0:a,1:C,2:this.phase,3:this.sampler,4:w,5:t.depthScene,6:t.depthWater,7:this.sheets,8:S,9:o,10:this.veil,11:this.tiling,12:s},E=this.clock-this.lastSheaf<gF?this.shades(t.color):null;E&&(T[13]=E);let D=[C,w,t.depthScene,t.depthWater,S,o,s,...E?[E]:[]];if(E){let t=this.pipeline(`shade`,!1),n=e.beginRenderPass({label:`spray.shade`,...i?.pass(`spray.shade`),colorAttachments:[{view:E.createView(),loadOp:`clear`,clearValue:{r:1,g:1,b:1,a:1},storeOp:`store`}]});n.setPipeline(t),n.setBindGroup(0,this.bind(`shade`,D,()=>this.device.createBindGroup({layout:t.getBindGroupLayout(0),entries:[0,1,3,4,5,6,9,12].map(e=>({binding:e,resource:w===T[e]?w.createView({dimension:`2d-array`}):h5(T[e])}))}))),n.drawIndirect(this.args,16),n.end()}let O=e.beginRenderPass({label:`spray.draw`,...i?.pass(`spray.draw`),colorAttachments:[t.color,...t.motion?[t.motion]:[]].map(e=>({view:e.createView(),loadOp:`load`,storeOp:`store`}))}),k=(e,n)=>{let r=this.pipeline(e,!!t.motion);O.setPipeline(r),O.setBindGroup(0,this.bind(`${e}${!!t.motion}`,D,()=>this.device.createBindGroup({layout:r.getBindGroupLayout(0),entries:n.map(e=>({binding:e,resource:w===T[e]?w.createView({dimension:`2d-array`}):h5(T[e])}))})))};E&&(k(`shadow`,[0,13]),O.draw(3)),this.splashes.sheetCount>0&&(k(`sheet`,[0,3,4,5,6,7,8,9]),O.draw(mF,this.splashes.sheetCount)),k(`drop`,[0,1,2,3,4,5,6,8,9,10,11]),O.drawIndirect(this.args,16),O.end()}shades(e){let t=this.shadeMap;return t&&t.width===e.width&&t.height===e.height||(t?.destroy(),this.shadeMap=t=rM(this.device,{label:`spray.shadeMap`,width:e.width,height:e.height,format:uF,renderable:!0,storage:!1})),t}copyScene(e,t,n){let r=Math.max(1,t.width>>1),i=Math.max(1,t.height>>1),a=this.background;a&&a.width===r&&a.height===i||(a?.destroy(),this.background=a=rM(this.device,{label:`spray.background`,width:r,height:i,format:lF,renderable:!0,storage:!1}));let o=e.beginRenderPass({label:`spray.copy`,...n?.pass(`spray.copy`),colorAttachments:[{view:a.createView(),loadOp:`clear`,storeOp:`store`}]}),s=this.copyPipeline();return o.setPipeline(s),o.setBindGroup(0,this.bind(`copy`,[t],()=>this.device.createBindGroup({layout:s.getBindGroupLayout(0),entries:[{binding:0,resource:t.createView()},{binding:1,resource:this.sampler}]}))),o.draw(3),o.end(),a}destroy(){this.background?.destroy(),this.shadeMap?.destroy();for(let e of[...this.pool,this.counts,this.args,this.landings,this.orders,this.sheets])e.destroy();for(let e of[this.landing.texture,this.phase,this.veil,this.noShadow,this.dryState])e.destroy()}},vF=[64,36],yF=1024;function bF(e){return new d5(e,`UnderFrame`,{viewProj:`mat4x4f`,eye:`vec4f`,rayCorner:`vec4f`,rayRight:`vec4f`,rayDown:`vec4f`,forward:`vec4f`,sun:`vec4f`,sunlight:`vec4f`,skylight:`vec4f`,absorb:`vec4f`,scatter:`vec4f`,bed:`vec4f`,caustic:`vec4f`,size:`vec2f`,outSize:`vec2f`,sceneOffset:`vec2f`,jitter:`vec2f`,causticExtent:`f32`,causticGain:`f32`,shafts:`f32`,murk:`f32`,seaLevel:`f32`,dt:`f32`,index:`u32`,lineWidth:`f32`,focus:`f32`,aperture:`f32`})}var xF=1/52,SF=320,CF=[26,15],wF=1.25*xF,TF=2,EF=e=>{let t=Math.floor(e),n=e-t,r=e=>{let t=Math.sin(e*127.1)*43758.5453;return t-Math.floor(t)};return r(t)+(r(t+1)-r(t))*n*n*(3-2*n)},DF=class{capacity=SF;salt=[.37,.81];list=[];under=new Uint8Array(CF[0]*CF[1]).fill(TF);data=new Float32Array(SF*8);get count(){return this.list.length}clear(){this.list.length=0,this.under.fill(TF)}add(e,t,n,r,i){this.list.length<SF&&this.list.push({x:e,y:t,r:0,vx:0,vy:0,seed:Math.random()*100,wait:r,age:0,life:i,full:n,run:0})}spray(e,t=16/9){let n=Math.min(1,Math.max(0,e)),r=Math.max(1,Math.round((1+21*n)*(.7+.6*Math.random())));for(let e=0;e<r;e++){let e=Math.random()**3;this.add(Math.random()*t,Math.random(),(.28+(.45+1.1*n)*e)*xF,Math.random()*.12,1.4+2.2*Math.random()+.8*e)}}step(e,t,n,r,i){this.surface(t,n,r,i);let a=Math.hypot(n[0],n[1]),o=a>.001?[n[0]/a,n[1]/a]:[0,1],s=[];for(let t of this.list){if(t.wait>0){t.wait-=e;continue}t.age+=e;let n=Math.max(0,1-t.age/t.life);t.r=t.full*(.6+.4*Math.min(1,n/.35));let r=wF*(.72+.6*EF(t.y*9+t.seed)),i=a*Math.min(1,n*2)*(t.r*t.r-r*r)/(wF*wF),c=i>0?Math.min(.17*i**.8,.95):0,l=Math.hypot(t.vx,t.vy),u=l+(c-l)*(1-Math.exp(-e/(c>l?.14:.06))),d=.5*(EF(t.y*7.3+t.seed*3.1)-.5)+.3*(EF(t.y*23+t.seed)-.5),f=o[0]-o[1]*d,p=o[1]+o[0]*d,m=Math.hypot(f,p);if(t.vx=f/m*u,t.vy=p/m*u,t.x+=t.vx*e,t.y+=t.vy*e,t.run+=u*e,u>.05&&t.run>t.r*(1.6+2.2*EF(t.y*31+t.seed))){t.run=0;let e=t.r*(.16+.26*Math.random()**2);e>.12*xF&&s.push([t.x-t.vx/u*t.r*1.15+(Math.random()-.5)*t.r*.4,t.y-t.vy/u*t.r*1.15,e,0,.5+1.6*Math.random()]),t.full=Math.cbrt(Math.max(t.full**3-2*e**3,1e-12))}}for(let e of s)this.add(...e);this.merge(),this.list=this.list.filter(e=>(e.wait>0||e.age<e.life)&&e.full>0&&e.y-2*e.r<1&&e.y>-.1&&e.x>-.1&&e.x<t+.1)}merge(){let{list:e}=this;e.sort((e,t)=>e.x-t.x);for(let t=0;t<e.length;t++){let n=e[t];if(!(n.wait>0||n.full<=0))for(let r=t+1;r<e.length;r++){let t=e[r];if(t.x-n.x>.12)break;if(t.wait>0||t.full<=0)continue;let i=(n.r+t.r)*.82,a=t.x-n.x,o=t.y-n.y;if(a*a+o*o>i*i)continue;let s=n.r>=t.r?n:t,c=s===n?t:n;if(c.age<.25&&c.r<s.r*.45)continue;let l=s.full**3,u=c.full**3;if(s.x+=(c.x-s.x)*u/(l+u),s.y+=(c.y-s.y)*u/(l+u),s.full=Math.cbrt(l+u),s.age*=l/(l+u),c.full=0,c===n)break}}}surface(e,t,n,r){let[i,a]=CF;if(!n){this.under.fill(TF);return}let o=0;for(let r=0;r<a;r++)for(let s=0;s<i;s++){let c=r*i+s,l=(s+.5)/i,u=(r+.5)/a,d=+(n(l,u)<0);if(this.under[c]===1&&d===0){o++;let n=t[1]>=0?u:1-u,r=(l+(Math.random()-.5)/i)*e,s=u+(Math.random()-.5)/a;if(Math.random()<.2){let e=(.34+1.25*Math.random()**2.6)*xF;this.add(r,s,e,.3+.8*n+.35*Math.random(),1+3*Math.random()**1.3+20*e)}Math.random()<.022&&this.add(r,s,(1.5+.8*Math.random())*xF,.35+.6*n+.9*Math.random(),2.4+1.6*Math.random())}this.under[c]=d}o>i*3&&(this.salt[0]=Math.random(),this.salt[1]=Math.random()),r>0&&(this.list=this.list.filter(t=>n(t.x/e,t.y)>0))}write(e,t){let{data:n}=this,r=0;for(let e of this.list){if(e.wait>0||e.r<.05*xF)continue;let t=Math.hypot(e.vx,e.vy),i=Math.max(0,1-e.age/e.life);n.set([e.x,e.y,e.r,1+Math.min(t*2.4,1.2),t>1e-4?-e.vx/t:0,t>1e-4?-e.vy/t:-1,e.seed,Math.min(1,e.age/.2)*Math.min(1,i*1.6)],r*8),r++}return r&&e.queue.writeBuffer(t,0,n,0,r*8),r}},OF=`// Water on the glass in front of the camera. Prepended: UnderFrame, LensFrame, waterline.wgsl.
 //
 // One height field in millimetres on a glass 52 mm high: a film that drains, tears into
 // streaks and is gone after about two seconds (simulated), and drops (moved on the CPU,
@@ -13984,9 +14001,9 @@ fn continuity(@builtin(global_invocation_id) gid: vec3u) {
 // membrane under stones. The solver captures a bore as a step one or two cells wide, a wall of
 // glass: compose also notes the steep drops per block of cells, spread finds the fronts among them
 // and marks where their faces go, and faces cuts the high side of each front back into a face whose
-// width follows its height, steepest near the toe and rounding off into the crest. The toe stays
-// where the solver has it, so the face lies over water the front has already passed and carries
-// its foam. faces also writes the slopes and the first mip, reduce the mips the mesh needs far away.
+// width follows its height. On breaking waves a turbulent roller travels with the jump. faces
+// writes its local intensity alongside the slopes, and the first mip, reduce the mips the mesh
+// needs far away. foam then sheds foam from that roller into the current.
 // None of the faces feed back into the solver, which never reads the drawn surface.
 
 @group(0) @binding(0) var<uniform> P: WaterParams;
@@ -14001,7 +14018,7 @@ fn continuity(@builtin(global_invocation_id) gid: vec3u) {
 @group(0) @binding(9) var sandHeight: texture_2d<f32>;
 @group(0) @binding(10) var load: texture_2d<f32>;
 @group(0) @binding(11) var surfOut: texture_storage_2d<rg32float, write>;
-@group(0) @binding(12) var surfIn: texture_2d<f32>;
+@group(0) @binding(12) var slopeIn: texture_2d<f32>;
 @group(0) @binding(13) var slopeOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(14) var surfOld: texture_2d<f32>;
 @group(0) @binding(15) var baseOut: texture_storage_2d<rg32float, write>;
@@ -14018,6 +14035,9 @@ fn continuity(@builtin(global_invocation_id) gid: vec3u) {
 @group(0) @binding(26) var flowIn: texture_2d<f32>;
 @group(0) @binding(27) var damp0: texture_2d<f32>;
 @group(0) @binding(28) var damp1: texture_storage_2d<r32float, write>;
+@group(0) @binding(29) var rollerPrev: texture_2d<f32>;
+@group(0) @binding(30) var rollerOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(31) var roller: texture_2d<f32>;
 
 const DRY = 0.0004;
 // Cells per block of the raft velocity; set per quality so that a block is about 37 cm.
@@ -14083,7 +14103,7 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let zx = select(z, E.x + E.w, E.x > DRY) - select(z, W.x + W.w, W.x > DRY);
   let zz = select(z, So.x + So.w, So.x > DRY) - select(z, No.x + No.w, No.x > DRY);
   let steep = length(vec2f(zx, zz)) / (2.0 * P.dx);
-  var breaking = smoothstep(0.10, 0.36, rise / celerity) * smoothstep(0.10, 0.34, steep) * smoothstep(0.004, 0.03, h);
+  let breaking = smoothstep(0.10, 0.36, rise / celerity) * smoothstep(0.10, 0.34, steep) * smoothstep(0.004, 0.03, h);
   // Water thrown against something solid: only the velocity into the wall counts,
   // so a stone resting in a gentle current stays clean.
   let into = max(max(W.y, 0.0) * smoothstep(0.02, 0.10, E.w - z), max(-C.y, 0.0) * smoothstep(0.02, 0.10, W.w - z))
@@ -14101,8 +14121,26 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let div = (C.y - W.y + C.z - No.z) / P.dx;
   f.x *= 1.0 - clamp(div * dt, -0.10, 0.10) * smoothstep(0.0, 0.01, h);
 
-  f.x += (breaking * P.foamGain * 9.0 + slam * 2.2 + tip * 1.6) * dt;
-  f.y += (breaking * 5.0 + slam * 1.5) * dt;
+  // The solver jump is only a few cells wide. On a bore, entrain air across the turning
+  // face instead. Replenish towards the local capacity in about 50 ms, independent of cell
+  // size and even when water keeps pace with the bore. Once shed, the foam just drifts
+  // and decays. Weak ripples and the swash still make foam directly where the water rises.
+  let face = textureLoad(slopeIn, i, 0).zw;
+  var direct = breaking;
+  var carry = vec2f(0.0);
+  var follow = 0.0;
+  if (face.y > 0.0 && h > DRY) {
+    let roll = front_roller(uv);
+    carry = roll.xy;
+    direct *= 1.0 - smoothstep(0.0, 0.65, roll.z) * smoothstep(0.005, 0.06, h);
+    let capacity = vec2f(1.1 * P.foamGain, 0.6) * face.x;
+    let fill = max(capacity - f.xy, vec2f(0.0)) * (1.0 - exp(-dt / 0.05));
+    f.x += fill.x;
+    f.y += fill.y;
+    follow = 0.85 * smoothstep(0.0, 0.45, face.x);
+  }
+  f.x += (direct * P.foamGain * 9.0 + slam * 2.2 + tip * 1.6) * dt;
+  f.y += (direct * 5.0 + slam * 1.5) * dt;
   // Sand is stirred up where fast water meets a shallow bed.
   f.z += smoothstep(0.35, 1.5, speed) * smoothstep(0.6, 0.03, h) * smoothstep(DRY, 0.01, h) * 1.1 * dt;
 
@@ -14142,12 +14180,12 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   if (solid) {
     f = vec4f(around.xyz / around.w, line);
   } else {
-    // Last frame's surface before the faces: the water climbs as high as the solver has it.
-    let raw = textureLoad(surfIn, i, 0).xy;
-    let last = vec2f(raw.x, select(raw.y, -1.0 - raw.y, raw.y < 0.0));
+    // Surface before the faces: the water climbs as high as the solver has it.
+    let raw = textureLoad(base, i, 0).xy;
+    let depth = select(raw.y, -1.0 - raw.y, raw.y < 0.0);
     let climb = min(speed * speed / (2.0 * P.g) * 2.0 + 0.35 * slam + 0.15 * breaking, 0.7);
     f.w = max(mix(textureLoad(foam0, i, 0).w, line, 0.2) - 0.004 * dt, ground);
-    if (last.y > 0.004) { f.w = max(f.w, last.x + climb); }
+    if (depth > 0.004) { f.w = max(f.w, raw.x + climb); }
   }
   if (P.reset != 0u) { f.w = ground; }
   textureStore(foam1, i, f);
@@ -14158,7 +14196,8 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   // water go along with it, or their stale drift would draw the lace at their rim out into threads.
   let rf = front_smooth(raftIn, (vec2f(i) + 0.5) / (f32(RAFT_BLOCK) * vec2f(textureDimensions(raftIn))));
   let along = max(max(smoothstep(DRY, 0.004, h), f32(solid)), smoothstep(0.5, 0.9, rf.z)) * smoothstep(0.02, 0.1, rf.z);
-  let drifting = mix(surface, rf.xy / max(rf.z, 1e-3), foam_RAFT_FOLLOW * along);
+  let raftVel = mix(surface, rf.xy / max(rf.z, 1e-3), foam_RAFT_FOLLOW * along);
+  let drifting = mix(raftVel, carry, follow);
   let upstream = uv - drifting * dt / (P.dx * size);
   // Where the pattern is still drawn out, it slips (foam_drift_relax). Neighbours without water hold a
   // stale drift and stand in with the cell itself.
@@ -14353,15 +14392,10 @@ const FRONT_REACH = 1.1;
 const FRONT_SPREAD = 5;
 // Most taps along a face; beyond that they move further apart than 1.2 cells.
 const FRONT_TAPS = 20;
-// Share of the new zone map per frame. Small fronts in the swash come and go with every ripple; the
-// zones keep a short memory so that their faces do not flicker. A front moves a few centimetres per
-// frame, the zones reach a block ahead of it, so the lag never shows.
-const FRONT_FRESH = 0.3;
-
-// Toe to crest: one and a half times the height plus a few centimetres. A 45 cm bore gets a face
-// of 72 cm, steepest at about 53 degrees; a 7 cm swash lip one of 15 cm.
-fn front_width(height: f32, dx: f32) -> f32 {
-  return clamp(1.5 * height + 0.05, 2.5 * dx, FRONT_REACH);
+// The lip in the swash stays short. Over water the roller spreads back from the toe, to a
+// mean face angle of about 20 degrees in developed surf.
+fn front_width(height: f32, strength: f32) -> f32 {
+  return clamp(mix(1.5, 2.7, strength) * height + 0.05, 2.5 * P.dx, FRONT_REACH);
 }
 
 // Share of the height reached at t = distance behind the toe / width: a short concave foot,
@@ -14460,8 +14494,28 @@ fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 }
 
 var<workgroup> front_raw: array<vec4f, 400>;    // 20 x 20 blocks: what spread covers, plus one around
-var<workgroup> front_found: array<vec4f, 324>;  // 18 x 18: height of the front in each block, and its direction
+var<workgroup> front_found: array<vec4f, 324>;  // 18 x 18: height, direction and speed
+var<workgroup> front_strength: array<f32, 324>;
 var<workgroup> front_seen: atomic<u32>;
+
+// Sample on opposite sides of the jump, out of the one or two cells where the solver
+// resolves it. Shallow-water jump speed relative to the high water, plus its current.
+// Only flow converging over wet ground can sustain a roller. No white wall on a bank,
+// across a stone, on a retreating step or at the edge running up the sand.
+fn front_motion(b: vec2i, dir: vec2f, height: f32) -> vec2f {
+  let size = vec2f(textureDimensions(S));
+  let centre = (vec2f(b) + 0.5) * f32(FRONT_BLOCK);
+  let offset = dir * f32(FRONT_BLOCK);
+  let high = textureSampleLevel(S, linearClamp, (centre - offset) / size, 0.0);
+  let low = textureSampleLevel(S, linearClamp, (centre + offset) / size, 0.0);
+  let jump = min(height, max(high.x + high.w - low.x - low.w, 0.0));
+  let h = max(high.x, 0.01);
+  let ahead = max(h - jump, 0.0);
+  let speed = dot(high.yz, dir) + sqrt(0.5 * P.g * ahead * (h + ahead) / h);
+  let strength = smoothstep(0.05, 0.20, jump) * smoothstep(0.01, 0.07, low.x)
+               * smoothstep(0.12, 0.55, dot(high.yz - low.yz, dir)) * smoothstep(0.15, 0.7, speed);
+  return vec2f(clamp(speed, 0.0, 6.0), strength);
+}
 
 // Finds the fronts, then carries every one back over the width of its face and a little forward.
 // Output is premultiplied by the weight w, so that interpolating between blocks and frames stays
@@ -14489,37 +14543,57 @@ fn spread(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local
     let ahead = front_raw[(y + toward.y) * 20 + x + toward.x];
     // Swell and the rings of a thrown pebble are far below these slopes.
     let height = smoothstep(0.35, 0.9, c.z) * max(max(c.x, behind.x) - min(c.y, ahead.y) - 0.015, 0.0);
-    front_found[k] = vec4f(height, dir, 0.0);
+    var motion = vec2f(0.0);
+    if (height > 0.05) { motion = front_motion(corner + vec2i(x, y), dir, height); }
+    front_found[k] = vec4f(height, dir, motion.x);
+    front_strength[k] = motion.y;
     if (height > 0.004) { atomicOr(&front_seen, 1u); }
   }
   workgroupBarrier();
   let b = vec2i(wid.xy * 8u + local.xy);
   let seen = atomicLoad(&front_seen);
   if (any(b >= blocks)) { return; }
-  let fresh = select(FRONT_FRESH, 1.0, P.reset != 0u);
-  let before = textureLoad(zonePrev, b, 0);
+  let fresh = select(1.0 - exp(-P.frameDt / 0.048), 1.0, P.reset != 0u);
   if (seen == 0u) {
-    textureStore(zoneOut, b, before * (1.0 - fresh));
+    textureStore(zoneOut, b, textureLoad(zonePrev, b, 0) * (1.0 - fresh));
+    textureStore(rollerOut, b, vec4f(0.0));
     return;
   }
   let span = P.dx * f32(FRONT_BLOCK);
   let reach = min(i32(ceil(FRONT_REACH / span + 1.75)), FRONT_SPREAD);
-  var best = 0.0;
-  var keep = vec4f(0.0);
+  var coverage = 0.0;
+  var sum = vec4f(0.0);
+  var moving = vec3f(0.0);
   for (var y = -reach; y <= reach; y++) {
     for (var x = -reach; x <= reach; x++) {
-      let f = front_found[(i32(local.y) + FRONT_SPREAD + y) * 18 + i32(local.x) + FRONT_SPREAD + x];
+      let j = (i32(local.y) + FRONT_SPREAD + y) * 18 + i32(local.x) + FRONT_SPREAD + x;
+      let f = front_found[j];
       if (f.x < 0.004) { continue; }
       // From the front's block to this one: behind it up to the width of its face, ahead only
       // to the next block, so the toe itself lies well inside.
       let r = -vec2f(f32(x), f32(y)) * span;
-      let width = front_width(f.x, P.dx);
+      let strength = front_strength[j];
+      let width = front_width(f.x, strength);
       let w = (1.0 - smoothstep(width + 0.75 * span, width + 1.75 * span, length(r)))
             * (1.0 - smoothstep(0.75 * span, 1.75 * span, dot(r, f.yz)));
-      if (f.x * w > best) { best = f.x * w; keep = vec4f(f.x, f.yz, w); }
+      // Favour strong nearby drops without letting one tall block set the height and
+      // direction of an entire stretch of crest, then lose it to another in one frame.
+      let weight = w * f.x * f.x / (1.0 + dot(r, r) / (span * span));
+      coverage = max(coverage, w);
+      sum += vec4f(f.xyz, 1.0) * weight;
+      moving += vec3f(f.yz * f.w, strength) * weight;
     }
   }
-  textureStore(zoneOut, b, mix(before, vec4f(keep.x * keep.w, keep.yz * keep.w, keep.w), fresh));
+  let inv = 1.0 / max(sum.w, 1e-8);
+  let next = moving * inv;
+  // Follow the bore, even against the backwash. The shape only needs a few frames of
+  // memory, the entrained air builds and drains over a fraction of a turnover.
+  let uv = (vec2f(b) + 0.5 - next.xy * next.z * (P.frameDt / span)) / vec2f(blocks);
+  let before = textureSampleLevel(zonePrev, linearClamp, uv, 0.0);
+  let prior = textureSampleLevel(rollerPrev, linearClamp, uv, 0.0);
+  let charge = select(1.0 - exp(-P.frameDt / 0.12), 1.0, P.reset != 0u);
+  textureStore(zoneOut, b, mix(before, sum * (coverage * inv), fresh));
+  textureStore(rollerOut, b, mix(prior, vec4f(next, 1.0) * coverage, charge));
 }
 
 // Cubic B-spline in four bilinear taps, smooth to the second derivative.
@@ -14542,27 +14616,57 @@ fn front_smooth(t: texture_2d<f32>, uv: vec2f) -> vec4f {
        + (textureSampleLevel(t, linearClamp, vec2f(a.x, c.y), 0.0) * g0.x + textureSampleLevel(t, linearClamp, vec2f(c.x, c.y), 0.0) * g1.x) * g1.y;
 }
 
+// Coverage tapers the roller's strength at its edges, but not its velocity.
+fn front_roller(uv: vec2f) -> vec3f {
+  let r = front_smooth(roller, uv);
+  return vec3f(r.xy / max(r.w, 0.01), r.z);
+}
+
+// Unresolved eddies travel with the roller for part of a second. Trace to the middle of
+// two overlapping turnover intervals. Each pattern is replaced only at zero weight,
+// so the coordinates stay local even when the front turns or the simulation runs for hours.
+fn front_eddy(p: vec2f, velocity: vec2f, time: f32, scale: f32, period: f32) -> f32 {
+  let t = time / period;
+  let a = fract(t) - 0.5;
+  let b = fract(t + 0.5) - 0.5;
+  let w = smoothstep(0.0, 0.5, abs(a));
+  let travel = velocity * period;
+  let u = (p - a * travel) * scale + 31.0 * fract(floor(t) * 0.618034);
+  let v = (p - b * travel) * scale + 47.0 * fract(floor(t + 0.5) * 0.414214) + 71.0;
+  return mix(gnoise(u), gnoise(v), w) * inverseSqrt(w * w + (1.0 - w) * (1.0 - w));
+}
+
 // One cell of the drawn surface. Near a front every cell looks ahead, towards the low side, over
 // the width of the face: the share of that stretch that is still high water is how far up the face
-// it stands. Ahead of the toe nothing changes, behind the crest nothing either. The level is only
-// ever lowered, so neither the water ahead nor dry sand is lifted.
-fn front_face(i: vec2i, size: vec2f) -> vec2f {
+// it stands. Return level and depth, roller intensity and propagation speed.
+fn front_face(i: vec2i, size: vec2f) -> vec4f {
   let c = textureLoad(base, i, 0).xy;
-  if (c.y < 0.0) { return vec2f(c.x, -1.0 - c.y); }
+  if (c.y < 0.0) { return vec4f(c.x, -1.0 - c.y, 0.0, 0.0); }
   let uv = (vec2f(i) + 0.5) / size;
   let zn = front_smooth(zone, uv);
-  if (zn.w < 0.01) { return c; }
+  if (zn.w < 0.01) { return vec4f(c, 0.0, 0.0); }
   let height = zn.x / zn.w;
   let facing = zn.yz / zn.w;
   // Where fronts facing different ways meet, the direction is unsure: leave the surface alone.
   let sure = smoothstep(0.35, 0.7, length(facing)) * smoothstep(0.004, 0.02, height);
   let dir = facing / max(length(facing), 1e-6);
-  let width = front_width(height, P.dx);
+  let roll = front_roller(uv);
+  let strength = roll.z * sure * smoothstep(0.005, 0.06, c.y);
+  var boil = 0.0;
+  if (strength > 0.005) {
+    let p = (vec2f(i) + 0.5 - 0.5 * size) * P.dx;
+    let time = P.time - P.dt + P.frameDt;
+    boil = clamp(1.2 * front_eddy(p, roll.xy, time, 1.6, 1.2)
+               + 0.7 * front_eddy(p, roll.xy, time, 4.2, 0.65), -1.0, 1.0);
+  }
+  let width = clamp(front_width(height, strength) * (1.0 - 0.32 * strength * boil), 2.5 * P.dx, FRONT_REACH);
   // Taps a fixed distance apart, the last one covering what is left of the width: a face that
   // grows a little gets a little more, never a whole tap at once.
   let gap = max(1.2 * P.dx, width / f32(FRONT_TAPS));
   let taps = min(i32(ceil(width / gap)), FRONT_TAPS);
   var sum = 0.0;
+  var body = 0.0;
+  var overturn = 0.0;
   var done = 0.0;
   var held = c.x;
   for (var k = 0; k < taps; k++) {
@@ -14572,15 +14676,26 @@ fn front_face(i: vec2i, size: vec2f) -> vec2f {
     // Through a stone the level in front of it holds. Stones carry depth -1 - depth, so the filtered
     // depth tells how much of the tap lies in one, and the hold fades in at its rim instead of
     // switching from one frame to the next.
-    held = mix(q.x, held, clamp(-q.y, 0.0, 1.0));
-    let reached = front_profile(far / width);
+    let level = mix(q.x, held, clamp(-q.y, 0.0, 1.0));
+    // Each drop carries a bell-shaped roller from toe to crest. Air is drawn in on
+    // its forward side, before the water rises to the crest. Flat water gives zero.
+    let t = near / width;
+    let bell = (held - level) * (16.0 * t * t * (1.0 - t) * (1.0 - t));
+    body += bell;
+    overturn += bell * 2.0 * (1.0 - t);
+    held = level;
+    let reached = mix(front_profile(far / width), smoothstep(0.0, width, far), 0.35 * strength);
     sum += (reached - done) * held;
     done = reached;
   }
-  // Lower only, with a soft start so the edge of the face leaves no crease.
+  // Cut back the high side with a soft start. Only the aerated body can bulge above
+  // it, where the same turnover feeds fresh foam and throws off spray.
   let drop = c.x - sum;
   let cut = select(0.0, select(drop - 0.005, drop * drop / 0.02, drop < 0.01), drop > 0.0) * zn.w * sure;
-  return vec2f(c.x - cut, max(c.y - cut, 0.0));
+  let core = strength * clamp(body / max(height, 0.05), 0.0, 1.0);
+  let lift = core * min(height, 0.45) * (0.13 + 0.32 * boil);
+  let intensity = strength * clamp(overturn / max(height, 0.05), 0.0, 1.0) * (1.0 + 0.8 * boil);
+  return vec4f(c.x - cut + lift, max(c.y - cut + lift, 0.0), intensity, select(0.0, length(roll.xy), strength > 0.005));
 }
 
 // Level of a coarser texel: it follows the wet part, so beaches do not pull the water up along
@@ -14590,7 +14705,7 @@ fn front_coarse(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f {
   return vec2f(dot(w, vec4f(a.x, b.x, c.x, d.x)) / (w.x + w.y + w.z + w.w), 0.25 * (a.y + b.y + c.y + d.y));
 }
 
-var<workgroup> front_final: array<vec2f, 100>;  // this workgroup's 8 x 8 cells and one around
+var<workgroup> front_final: array<vec4f, 100>;  // this workgroup's 8 x 8 cells and one around
 
 // The drawn surface with its faces, its slopes and its first mip in one go: a workgroup computes
 // its cells and a ring around them, so the slopes need no second pass.
@@ -14605,7 +14720,7 @@ fn faces(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local:
   workgroupBarrier();
   let i = vec2i(wid.xy * 8u + local.xy);
   let centre = (local.y + 1u) * 10u + local.x + 1u;
-  textureStore(surfOut, i, vec4f(front_final[centre], 0.0, 0.0));
+  textureStore(surfOut, i, front_final[centre]);
   var z: array<f32, 9>;
   for (var y = 0u; y < 3u; y++) {
     for (var x = 0u; x < 3u; x++) { z[y * 3u + x] = front_final[centre + y * 10u + x - 11u].x; }
@@ -14613,10 +14728,9 @@ fn faces(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local:
   let k = 1.0 / (8.0 * P.dx);
   let sx = (z[2] + 2.0 * z[5] + z[8] - z[0] - 2.0 * z[3] - z[6]) * k;
   let sz = (z[6] + 2.0 * z[7] + z[8] - z[0] - 2.0 * z[1] - z[2]) * k;
-  let curv = (z[1] + z[3] + z[5] + z[7] - 4.0 * z[4]) / (P.dx * P.dx);
-  textureStore(slopeOut, i, vec4f(sx, sz, curv, 0.0));
+  textureStore(slopeOut, i, vec4f(sx, sz, front_final[centre].zw));
   if ((local.x & 1u) == 0u && (local.y & 1u) == 0u) {
-    textureStore(mipOut, i / 2, vec4f(front_coarse(front_final[centre], front_final[centre + 1u], front_final[centre + 10u], front_final[centre + 11u]), 0.0, 0.0));
+    textureStore(mipOut, i / 2, vec4f(front_coarse(front_final[centre].xy, front_final[centre + 1u].xy, front_final[centre + 10u].xy, front_final[centre + 11u].xy), 0.0, 0.0));
   }
 }
 
@@ -14629,7 +14743,7 @@ fn reduce(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(mipOut, o, vec4f(front_coarse(textureLoad(mipIn, p, 0).xy, textureLoad(mipIn, p + vec2i(1, 0), 0).xy,
     textureLoad(mipIn, p + vec2i(0, 1), 0).xy, textureLoad(mipIn, p + vec2i(1, 1), 0).xy), 0.0, 0.0));
 }
-`,HL=20,UL=16,WL=.3,GL=2.4,KL=6,qL={dt:`f32`,dx:`f32`,time:`f32`,frameDt:`f32`,seaLevel:`f32`,g:`f32`,manning:`f32`,calm:`f32`,rim:`f32`,swellGain:`f32`,foamGain:`f32`,foamLife:`f32`,driftReset:`u32`,reset:`u32`,driftCycle:`f32`,seep:`f32`},JL=class{device;size;swell;sandHeight;solids;seepage;dx;state;foam;drift;damp;surface;surfaceOld;surfaceBase;fronts;zones;frontBlock;surfaceLevels=[];slope;flow;load;raft;raftBlock;seaLevel=0;swellGain=0;foamGain=1;foamLife=5.5;manning=.021;calm=.01;rim=6;time=0;driftMix=0;steps=0;seepGain=1;taken=0;added=0;poured=0;drawn=0;flooded=0;deepest=0;fastest=0;params=[];impulses;queue=[];sourceUniform;sources=[];ledger;ledgerBack;ledgerMap=null;ledgerSeen=-1;ledgerLast=[0,0,0,0];measured=0;measuredFrame=-1;pourRise=new Float32Array(UL);frame=0;sampler;k;groups=new Map;driftClock=0;needsReset=!0;constructor(e,t,n,r,i,a,o=LI){this.device=e,this.size=t,this.swell=n,this.sandHeight=r,this.solids=i,this.seepage=a,this.dx=72/t;for(let t=0;t<HL;t++)this.params.push(new d5(e,`WaterParams`,qL));this.impulses=new d5(e,`Impulses`,{item:`array<vec4f,48>`,count:`u32`}),this.sourceUniform=new d5(e,`Sources`,{item:`array<vec4f,32>`,count:`u32`}),this.ledger=e.createBuffer({label:`water.ledger`,size:32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST}),this.ledgerBack=new XM(e,32,`water.ledger.read`);let s=t;this.state=new iM(e,{label:`water.state`,width:s,format:`rgba32float`}),this.foam=new iM(e,{label:`water.foam`,width:s,format:`rgba16float`}),this.drift=new iM(e,{label:`water.drift`,width:s,format:`rgba32float`}),this.damp=new iM(e,{label:`water.damp`,width:s,format:`r32float`}),this.load=new iM(e,{label:`water.load`,width:s,format:`r32float`}),this.surface=rM(e,{label:`water.surface`,width:s,format:`rg32float`,mips:6});for(let e=0;e<6;e++)this.surfaceLevels.push(this.surface.createView({label:`water.surface.${e}`,baseMipLevel:e,mipLevelCount:1}));this.surfaceOld=rM(e,{label:`water.surfaceOld`,width:s,format:`rg32float`}),this.surfaceBase=rM(e,{label:`water.surfaceBase`,width:s,format:`rg32float`}),this.frontBlock=t>=1536?8:4;let c=Math.ceil(t/this.frontBlock);this.fronts=rM(e,{label:`water.fronts`,width:c,format:`rgba16float`}),this.zones=new iM(e,{label:`water.zones`,width:c,format:`rgba16float`}),this.slope=rM(e,{label:`water.slope`,width:s,format:`rgba16float`}),this.flow=rM(e,{label:`water.flow`,width:s,format:`rgba16float`}),this.raftBlock=Math.max(2,Math.round(.375/this.dx)),this.raft=rM(e,{label:`water.raft`,width:Math.ceil(t/this.raftBlock),format:`rgba16float`}),this.sampler=e.createSampler({magFilter:`linear`,minFilter:`linear`});let l=this.params[0].wgsl+this.impulses.wgsl+this.sourceUniform.wgsl+Zx+n.wgsl+o.shelter+MM,u=this.params[0].wgsl+this.impulses.wgsl,d=t=>new O5(e,{label:`water.${t}`,code:l+BL,entry:t}),f=(t,n)=>new O5(e,{label:`water.${t}`,code:u+hM+VL,entry:t,constants:n}),p={FRONT_BLOCK:this.frontBlock},m={RAFT_BLOCK:this.raftBlock};this.k={prepare:d(`prepare`),momentum:d(`momentum`),continuity:d(`continuity`),foam:f(`foam`,m),raft:f(`raft`,m),damp:f(`damp`),compose:f(`compose`,p),spread:f(`spread`,p),faces:f(`faces`,p),reduce:f(`reduce`)}}get textures(){return{state:this.state.read,surface:this.surface,flow:this.flow,foam:this.foam.read,drift:this.drift.read,damp:this.damp.read}}reset(){this.needsReset=!0}addImpulse(e){this.queue.length<24&&this.queue.push(e)}get stepsRun(){return this.frame}addSource(e){Number.isFinite(e.volume)&&e.volume!==0&&Number.isFinite(e.x)&&Number.isFinite(e.z)&&this.sources.push(e)}async measure(e,t,n,r){let{device:i,size:a,dx:o}=this,s=e=>Math.min(a-1,Math.max(0,Math.round(e/o+a/2-.5))),c=s(Math.min(e,n)),l=s(Math.max(e,n)),u=s(Math.min(t,r)),d=s(Math.max(t,r)),f=l-c+1,p=d-u+1,m=Math.ceil(f*16/256)*256,h=i.createBuffer({label:`water.measure`,size:m*p,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),g=i.createCommandEncoder({label:`water.measure`});g.copyTextureToBuffer({texture:this.state.read,origin:[c,u]},{buffer:h,bytesPerRow:m},[f,p]),i.queue.submit([g.finish()]),await h.mapAsync(GPUMapMode.READ);let _=new Float32Array(h.getMappedRange()),v=0,y=0,b=1/0;for(let e=0;e<p;e++)for(let t=0;t<f;t++){let n=_[e*m/4+t*4];v+=n,y=Math.max(y,n),b=Math.min(b,n)}return h.unmap(),h.destroy(),{volume:v*o*o,deepest:y,shallowest:b}}packSources(){let{size:e,dx:t}=this,n=Math.min(this.sources.length,16),r=[],i=0;for(let a of this.sources.splice(0,n)){let n=Math.max(a.radius,.8*t),o=Math.sqrt(KL)*n,s=n=>Math.max(0,Math.floor((n-o)/t+e/2-.5)),c=n=>Math.min(e-1,Math.ceil((n+o)/t+e/2-.5)),l=0;if(Math.max(Math.abs(a.x),Math.abs(a.z))+o<.5*e*t-t&&n>3*t)l=Math.PI*n*n*(1-7*Math.exp(-6))/(t*t);else for(let r=s(a.z);r<=c(a.z);r++){let i=(r+.5-.5*e)*t-a.z;for(let r=s(a.x);r<=c(a.x);r++){let o=(r+.5-.5*e)*t-a.x;l+=Math.max(Math.exp(-(o*o+i*i)/(n*n))-Math.exp(-6),0)}}if(l<=0)continue;let u=a.volume/(l*t*t);a.volume>0&&(this.poured+=a.volume,i+=u),r.push(a.x,a.z,n,u,a.vx??0,a.vz??0,+(a.book===`orb`),0)}this.pourRise[this.frame%UL]=i,this.sourceUniform.set({count:r.length/8,...r.length?{item:r}:{}}).flush()}readLedger(){let e=this.ledgerBack;if(!e.latest||e.latestTag===this.ledgerSeen)return;this.ledgerSeen=e.latestTag;let t=new Uint32Array(e.latest),n=e=>{let n=t[e]-this.ledgerLast[e]>>>0;return this.ledgerLast[e]=t[e],n};this.taken+=n(0)*1e-9,this.added+=n(1)*1e-9,this.drawn+=n(2)*1e-8,this.flooded+=n(3)*1e-6;let r=new Float32Array(e.latest);this.measured=Number.isFinite(r[4])?r[4]:0,this.fastest=Number.isFinite(r[5])?r[5]:0,this.measuredFrame=e.latestTag}deepestAhead(){let e=Kx+this.seaLevel+.9*this.swell.swell.height+.3,t=this.measuredFrame<0?15:Math.min(15,this.frame-this.measuredFrame-1),n=0;for(let e=0;e<=t;e++)n+=this.pourRise[(this.frame-e+UL)%UL];return Math.max(e,1.08*this.measured+n)}bind(e,t,n){let r=this.groups.get(t);return r||this.groups.set(t,r=e.group(n())),r}step(e,t,n){let{device:r,size:i,dx:a}=this;this.ledgerMap?.(),this.ledgerMap=null,this.readLedger(),this.packSources();let o=this.deepest=this.deepestAhead(),s=Math.min(.62*a/(Math.sqrt(Gx*o)+1.6),WL*a/Math.max(1.1*this.fastest,.001)),c=Math.min(HL,Math.max(1,Math.ceil(t/s))),l=Math.min(t/c,s);this.steps=c,this.driftClock+=t;let u=GL/2,d=Math.floor((this.driftClock-t)/u),f=Math.floor(this.driftClock/u),p=this.needsReset?3:f===d?0:f%2==0?1:2,m=this.driftClock%GL/GL;this.driftMix=Math.abs(1-2*m);for(let e=0;e<c;e++)this.params[e].set({dt:l,dx:a,time:this.time+l*(e+1),frameDt:t,seaLevel:this.seaLevel,g:Gx,manning:this.manning,calm:this.calm,rim:this.rim,swellGain:this.swellGain,foamGain:this.foamGain,foamLife:this.foamLife,driftReset:p,driftCycle:Math.floor(f/2),reset:+!!this.needsReset,seep:this.seepGain}).flush();let h=Array.from({length:c},(e,t)=>this.swell.stage(t,this.time+l*(t+1),this.swellGain)),g=[];for(let e of this.queue)g.push(e.x,e.z,e.radius,e.lift??0,e.pushX??0,e.pushZ??0,e.radial??0,e.foam??0);this.impulses.set({count:this.queue.length,...g.length?{item:g}:{}}).flush(),this.queue.length=0;let{state:_,foam:v,drift:y,damp:b,load:x,k:S}=this,C=e=>+!!e.flipped,w=this.sandHeight();e.clearBuffer(this.ledger,16,16);let T=e.beginComputePass({label:`water`,...n?.pass(`water`)});S.prepare.dispatch(T,this.bind(S.prepare,`p${C(_)}${C(x)}${w.label}`,()=>({P:this.params[0],S0:_.read,S1:_.write,sandHeight:w,solids:this.solids,loadIn:x.read,loadOut:x.write,linearClamp:this.sampler,I:this.impulses,seepage:this.seepage,Q:this.sourceUniform,ledger:this.ledger})),i,i),_.swap(),x.swap();for(let e=0;e<c;e++)S.momentum.dispatch(T,this.bind(S.momentum,`m${e}${C(_)}${C(x)}`,()=>({P:this.params[e],S0:_.read,S1:_.write,loadIn:x.read})),i,i),_.swap(),S.continuity.dispatch(T,this.bind(S.continuity,`c${e}${C(_)}`,()=>({P:this.params[e],S0:_.read,S1:_.write,U:h[e]})),i,i),_.swap();T.end(),this.ledgerMap=this.ledgerBack.copy(e,this.ledger,this.frame++),e.copyTextureToTexture({texture:this.surface},{texture:this.surfaceOld},[i,i]);let E=e.beginComputePass({label:`surf`,...n?.pass(`surf`)});S.foam.dispatch(E,this.bind(S.foam,`f${C(_)}${C(v)}${C(y)}${w.label}`,()=>({P:this.params[0],S:_.read,foam0:v.read,foam1:v.write,drift0:y.read,drift1:y.write,flowOut:this.flow,linearClamp:this.sampler,I:this.impulses,surfIn:this.surfaceBase,sandHeight:w,raftIn:this.raft})),i,i),v.swap(),y.swap(),S.damp.dispatch(E,this.bind(S.damp,`d${C(_)}${C(b)}${w.label}`,()=>({P:this.params[0],S:_.read,damp0:b.read,damp1:b.write,sandHeight:w,linearClamp:this.sampler})),i,i),b.swap();let D=this.raft.width;S.raft.dispatch(E,this.bind(S.raft,`t${C(_)}`,()=>({S:_.read,flowIn:this.flow,raftOut:this.raft})),D,D),S.compose.dispatch(E,this.bind(S.compose,`o${C(_)}${C(x)}${w.label}`,()=>({P:this.params[0],S:_.read,sandHeight:w,load:x.read,baseOut:this.surfaceBase,surfOld:this.surfaceOld,linearClamp:this.sampler,frontOut:this.fronts})),i,i);let O=this.fronts.width,k=this.zones;S.spread.dispatch(E,this.bind(S.spread,`z${C(k)}`,()=>({P:this.params[0],frontIn:this.fronts,zonePrev:k.read,zoneOut:k.write})),O,O),k.swap(),S.faces.dispatch(E,this.bind(S.faces,`a${C(k)}`,()=>({P:this.params[0],base:this.surfaceBase,zone:k.read,surfOut:this.surfaceLevels[0],slopeOut:this.slope,mipOut:this.surfaceLevels[1],linearClamp:this.sampler})),i,i);for(let e=2;e<6;e++){let t=Math.max(1,i>>e);S.reduce.dispatch(E,this.bind(S.reduce,`r${e}`,()=>({mipIn:this.surfaceLevels[e-1],mipOut:this.surfaceLevels[e]})),t,t)}E.end(),this.time+=l*c,this.needsReset=!1}},YL=class{device;scene;swell;waves;pool;solids;sand;water;ramp=6;constructor(e,t,n=LI){this.device=e,this.scene=n,this.swell=new jM(e),this.waves=new DI(e,{size:t.fft,cascades:3}),this.pool=new RM(e),this.solids=new zL(e,t.water,this.pool),this.sand=new LL(e,t.sand,void 0,n),this.water=new JL(e,t.water,this.swell,()=>this.sand.height.read,this.solids.texture,this.sand.seepage,n)}get time(){return this.water.time}step(e,t,n){this.water.swellGain=Math.min(1,this.water.swellGain+t/this.ramp),this.pool.flush(),this.solids.encode(e,n),this.water.step(e,t,n),this.sand.step(e,t,{water:this.water.textures,solids:this.solids.texture,bodies:this.pool},n)}advance(e,t=1/60){for(let n=e;n>1e-6;n-=t){let e=this.device.createCommandEncoder({label:`advance`});this.step(e,Math.min(t,n)),this.device.queue.submit([e.finish()])}}},XL=`// The small lights of a place at night (world/camp/Camp.ts): flames, embers and sparks of a campfire, and fireflies.
+`,HL=20,UL=16,WL=.3,GL=2.4,KL=6,qL={dt:`f32`,dx:`f32`,time:`f32`,frameDt:`f32`,seaLevel:`f32`,g:`f32`,manning:`f32`,calm:`f32`,rim:`f32`,swellGain:`f32`,foamGain:`f32`,foamLife:`f32`,driftReset:`u32`,reset:`u32`,driftCycle:`f32`,seep:`f32`},JL=class{device;size;swell;sandHeight;solids;seepage;dx;state;foam;drift;damp;surface;surfaceOld;surfaceBase;fronts;zones;rollers;frontBlock;surfaceLevels=[];slope;flow;load;raft;raftBlock;seaLevel=0;swellGain=0;foamGain=1;foamLife=5.5;manning=.021;calm=.01;rim=6;time=0;driftMix=0;steps=0;seepGain=1;taken=0;added=0;poured=0;drawn=0;flooded=0;deepest=0;fastest=0;params=[];impulses;queue=[];sourceUniform;sources=[];ledger;ledgerBack;ledgerMap=null;ledgerSeen=-1;ledgerLast=[0,0,0,0];measured=0;measuredFrame=-1;pourRise=new Float32Array(UL);frame=0;sampler;k;groups=new Map;driftClock=0;needsReset=!0;constructor(e,t,n,r,i,a,o=LI){this.device=e,this.size=t,this.swell=n,this.sandHeight=r,this.solids=i,this.seepage=a,this.dx=72/t;for(let t=0;t<HL;t++)this.params.push(new d5(e,`WaterParams`,qL));this.impulses=new d5(e,`Impulses`,{item:`array<vec4f,48>`,count:`u32`}),this.sourceUniform=new d5(e,`Sources`,{item:`array<vec4f,32>`,count:`u32`}),this.ledger=e.createBuffer({label:`water.ledger`,size:32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST}),this.ledgerBack=new XM(e,32,`water.ledger.read`);let s=t;this.state=new iM(e,{label:`water.state`,width:s,format:`rgba32float`}),this.foam=new iM(e,{label:`water.foam`,width:s,format:`rgba16float`}),this.drift=new iM(e,{label:`water.drift`,width:s,format:`rgba32float`}),this.damp=new iM(e,{label:`water.damp`,width:s,format:`r32float`}),this.load=new iM(e,{label:`water.load`,width:s,format:`r32float`}),this.surface=rM(e,{label:`water.surface`,width:s,format:`rg32float`,mips:6});for(let e=0;e<6;e++)this.surfaceLevels.push(this.surface.createView({label:`water.surface.${e}`,baseMipLevel:e,mipLevelCount:1}));this.surfaceOld=rM(e,{label:`water.surfaceOld`,width:s,format:`rg32float`}),this.surfaceBase=rM(e,{label:`water.surfaceBase`,width:s,format:`rg32float`}),this.frontBlock=t>=1536?8:4;let c=Math.ceil(t/this.frontBlock);this.fronts=rM(e,{label:`water.fronts`,width:c,format:`rgba16float`}),this.zones=new iM(e,{label:`water.zones`,width:c,format:`rgba16float`}),this.rollers=new iM(e,{label:`water.rollers`,width:c,format:`rgba16float`}),this.slope=rM(e,{label:`water.slope`,width:s,format:`rgba16float`}),this.flow=rM(e,{label:`water.flow`,width:s,format:`rgba16float`}),this.raftBlock=Math.max(2,Math.round(.375/this.dx)),this.raft=rM(e,{label:`water.raft`,width:Math.ceil(t/this.raftBlock),format:`rgba16float`}),this.sampler=e.createSampler({magFilter:`linear`,minFilter:`linear`});let l=this.params[0].wgsl+this.impulses.wgsl+this.sourceUniform.wgsl+Zx+n.wgsl+o.shelter+MM,u=this.params[0].wgsl+this.impulses.wgsl+sM,d=t=>new O5(e,{label:`water.${t}`,code:l+BL,entry:t}),f=(t,n)=>new O5(e,{label:`water.${t}`,code:u+hM+VL,entry:t,constants:n}),p={FRONT_BLOCK:this.frontBlock},m={RAFT_BLOCK:this.raftBlock};this.k={prepare:d(`prepare`),momentum:d(`momentum`),continuity:d(`continuity`),foam:f(`foam`,m),raft:f(`raft`,m),damp:f(`damp`),compose:f(`compose`,p),spread:f(`spread`,p),faces:f(`faces`,p),reduce:f(`reduce`)}}get textures(){return{state:this.state.read,surface:this.surface,flow:this.flow,foam:this.foam.read,drift:this.drift.read,damp:this.damp.read}}reset(){this.needsReset=!0}addImpulse(e){this.queue.length<24&&this.queue.push(e)}get stepsRun(){return this.frame}addSource(e){Number.isFinite(e.volume)&&e.volume!==0&&Number.isFinite(e.x)&&Number.isFinite(e.z)&&this.sources.push(e)}async measure(e,t,n,r){let{device:i,size:a,dx:o}=this,s=e=>Math.min(a-1,Math.max(0,Math.round(e/o+a/2-.5))),c=s(Math.min(e,n)),l=s(Math.max(e,n)),u=s(Math.min(t,r)),d=s(Math.max(t,r)),f=l-c+1,p=d-u+1,m=Math.ceil(f*16/256)*256,h=i.createBuffer({label:`water.measure`,size:m*p,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),g=i.createCommandEncoder({label:`water.measure`});g.copyTextureToBuffer({texture:this.state.read,origin:[c,u]},{buffer:h,bytesPerRow:m},[f,p]),i.queue.submit([g.finish()]),await h.mapAsync(GPUMapMode.READ);let _=new Float32Array(h.getMappedRange()),v=0,y=0,b=1/0;for(let e=0;e<p;e++)for(let t=0;t<f;t++){let n=_[e*m/4+t*4];v+=n,y=Math.max(y,n),b=Math.min(b,n)}return h.unmap(),h.destroy(),{volume:v*o*o,deepest:y,shallowest:b}}packSources(){let{size:e,dx:t}=this,n=Math.min(this.sources.length,16),r=[],i=0;for(let a of this.sources.splice(0,n)){let n=Math.max(a.radius,.8*t),o=Math.sqrt(KL)*n,s=n=>Math.max(0,Math.floor((n-o)/t+e/2-.5)),c=n=>Math.min(e-1,Math.ceil((n+o)/t+e/2-.5)),l=0;if(Math.max(Math.abs(a.x),Math.abs(a.z))+o<.5*e*t-t&&n>3*t)l=Math.PI*n*n*(1-7*Math.exp(-6))/(t*t);else for(let r=s(a.z);r<=c(a.z);r++){let i=(r+.5-.5*e)*t-a.z;for(let r=s(a.x);r<=c(a.x);r++){let o=(r+.5-.5*e)*t-a.x;l+=Math.max(Math.exp(-(o*o+i*i)/(n*n))-Math.exp(-6),0)}}if(l<=0)continue;let u=a.volume/(l*t*t);a.volume>0&&(this.poured+=a.volume,i+=u),r.push(a.x,a.z,n,u,a.vx??0,a.vz??0,+(a.book===`orb`),0)}this.pourRise[this.frame%UL]=i,this.sourceUniform.set({count:r.length/8,...r.length?{item:r}:{}}).flush()}readLedger(){let e=this.ledgerBack;if(!e.latest||e.latestTag===this.ledgerSeen)return;this.ledgerSeen=e.latestTag;let t=new Uint32Array(e.latest),n=e=>{let n=t[e]-this.ledgerLast[e]>>>0;return this.ledgerLast[e]=t[e],n};this.taken+=n(0)*1e-9,this.added+=n(1)*1e-9,this.drawn+=n(2)*1e-8,this.flooded+=n(3)*1e-6;let r=new Float32Array(e.latest);this.measured=Number.isFinite(r[4])?r[4]:0,this.fastest=Number.isFinite(r[5])?r[5]:0,this.measuredFrame=e.latestTag}deepestAhead(){let e=Kx+this.seaLevel+.9*this.swell.swell.height+.3,t=this.measuredFrame<0?15:Math.min(15,this.frame-this.measuredFrame-1),n=0;for(let e=0;e<=t;e++)n+=this.pourRise[(this.frame-e+UL)%UL];return Math.max(e,1.08*this.measured+n)}bind(e,t,n){let r=this.groups.get(t);return r||this.groups.set(t,r=e.group(n())),r}step(e,t,n){let{device:r,size:i,dx:a}=this;this.ledgerMap?.(),this.ledgerMap=null,this.readLedger(),this.packSources();let o=this.deepest=this.deepestAhead(),s=Math.min(.62*a/(Math.sqrt(Gx*o)+1.6),WL*a/Math.max(1.1*this.fastest,.001)),c=Math.min(HL,Math.max(1,Math.ceil(t/s))),l=Math.min(t/c,s);this.steps=c,this.driftClock+=t;let u=GL/2,d=Math.floor((this.driftClock-t)/u),f=Math.floor(this.driftClock/u),p=this.needsReset?3:f===d?0:f%2==0?1:2,m=this.driftClock%GL/GL;this.driftMix=Math.abs(1-2*m);for(let e=0;e<c;e++)this.params[e].set({dt:l,dx:a,time:this.time+l*(e+1),frameDt:t,seaLevel:this.seaLevel,g:Gx,manning:this.manning,calm:this.calm,rim:this.rim,swellGain:this.swellGain,foamGain:this.foamGain,foamLife:this.foamLife,driftReset:p,driftCycle:Math.floor(f/2),reset:+!!this.needsReset,seep:this.seepGain}).flush();let h=Array.from({length:c},(e,t)=>this.swell.stage(t,this.time+l*(t+1),this.swellGain)),g=[];for(let e of this.queue)g.push(e.x,e.z,e.radius,e.lift??0,e.pushX??0,e.pushZ??0,e.radial??0,e.foam??0);this.impulses.set({count:this.queue.length,...g.length?{item:g}:{}}).flush(),this.queue.length=0;let{state:_,foam:v,drift:y,damp:b,load:x,k:S}=this,C=e=>+!!e.flipped,w=this.sandHeight();e.clearBuffer(this.ledger,16,16);let T=e.beginComputePass({label:`water`,...n?.pass(`water`)});S.prepare.dispatch(T,this.bind(S.prepare,`p${C(_)}${C(x)}${w.label}`,()=>({P:this.params[0],S0:_.read,S1:_.write,sandHeight:w,solids:this.solids,loadIn:x.read,loadOut:x.write,linearClamp:this.sampler,I:this.impulses,seepage:this.seepage,Q:this.sourceUniform,ledger:this.ledger})),i,i),_.swap(),x.swap();for(let e=0;e<c;e++)S.momentum.dispatch(T,this.bind(S.momentum,`m${e}${C(_)}${C(x)}`,()=>({P:this.params[e],S0:_.read,S1:_.write,loadIn:x.read})),i,i),_.swap(),S.continuity.dispatch(T,this.bind(S.continuity,`c${e}${C(_)}`,()=>({P:this.params[e],S0:_.read,S1:_.write,U:h[e]})),i,i),_.swap();T.end(),this.ledgerMap=this.ledgerBack.copy(e,this.ledger,this.frame++),e.copyTextureToTexture({texture:this.surface},{texture:this.surfaceOld},[i,i]);let E=e.beginComputePass({label:`surf`,...n?.pass(`surf`)});S.damp.dispatch(E,this.bind(S.damp,`d${C(_)}${C(b)}${w.label}`,()=>({P:this.params[0],S:_.read,damp0:b.read,damp1:b.write,sandHeight:w,linearClamp:this.sampler})),i,i),b.swap(),S.compose.dispatch(E,this.bind(S.compose,`o${C(_)}${C(x)}${w.label}`,()=>({P:this.params[0],S:_.read,sandHeight:w,load:x.read,baseOut:this.surfaceBase,surfOld:this.surfaceOld,linearClamp:this.sampler,frontOut:this.fronts})),i,i);let D=this.fronts.width,{zones:O,rollers:k}=this;S.spread.dispatch(E,this.bind(S.spread,`z${C(O)}${C(_)}`,()=>({P:this.params[0],S:_.read,frontIn:this.fronts,zonePrev:O.read,zoneOut:O.write,rollerPrev:k.read,rollerOut:k.write,linearClamp:this.sampler})),D,D),O.swap(),k.swap(),S.faces.dispatch(E,this.bind(S.faces,`a${C(O)}`,()=>({P:this.params[0],base:this.surfaceBase,zone:O.read,roller:k.read,surfOut:this.surfaceLevels[0],slopeOut:this.slope,mipOut:this.surfaceLevels[1],linearClamp:this.sampler})),i,i),S.foam.dispatch(E,this.bind(S.foam,`f${C(_)}${C(v)}${C(y)}${C(k)}${w.label}`,()=>({P:this.params[0],S:_.read,foam0:v.read,foam1:v.write,drift0:y.read,drift1:y.write,flowOut:this.flow,linearClamp:this.sampler,I:this.impulses,base:this.surfaceBase,sandHeight:w,raftIn:this.raft,slopeIn:this.slope,roller:k.read})),i,i),v.swap(),y.swap();let A=this.raft.width;S.raft.dispatch(E,this.bind(S.raft,`t${C(_)}`,()=>({S:_.read,flowIn:this.flow,raftOut:this.raft})),A,A);for(let e=2;e<6;e++){let t=Math.max(1,i>>e);S.reduce.dispatch(E,this.bind(S.reduce,`r${e}`,()=>({mipIn:this.surfaceLevels[e-1],mipOut:this.surfaceLevels[e]})),t,t)}E.end(),this.time+=l*c,this.needsReset=!1}},YL=class{device;scene;swell;waves;pool;solids;sand;water;ramp=6;constructor(e,t,n=LI){this.device=e,this.scene=n,this.swell=new jM(e),this.waves=new DI(e,{size:t.fft,cascades:3}),this.pool=new RM(e),this.solids=new zL(e,t.water,this.pool),this.sand=new LL(e,t.sand,void 0,n),this.water=new JL(e,t.water,this.swell,()=>this.sand.height.read,this.solids.texture,this.sand.seepage,n)}get time(){return this.water.time}step(e,t,n){this.water.swellGain=Math.min(1,this.water.swellGain+t/this.ramp),this.pool.flush(),this.solids.encode(e,n),this.water.step(e,t,n),this.sand.step(e,t,{water:this.water.textures,solids:this.solids.texture,bodies:this.pool},n)}advance(e,t=1/60){for(let n=e;n>1e-6;n-=t){let e=this.device.createCommandEncoder({label:`advance`});this.step(e,Math.min(t,n)),this.device.queue.submit([e.finish()])}}},XL=`// The small lights of a place at night (world/camp/Camp.ts): flames, embers and sparks of a campfire, and fireflies.
 // Each is a sprite of pure light added onto the picture after the water: it writes no depth and casts no shadow; the
 // water mirrors the fire as a light of its own (water.wgsl). The fire's light on what stands around it is fire_light()
 // in render/common.wgsl. Requires frame and noise.
