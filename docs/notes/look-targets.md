@@ -324,11 +324,11 @@ Where rock touches sand, the solver uses its top as the bed. Water can cross a s
 
 Set a boulder down in shallow swash. The water should stay low under its projecting sides as the foot settles. The solids map used to close the gap under the whole boulder at rest, lifting the water there up the sides. Each column now keeps the underside. Where the gap exceeds 3 cm, only the immersed thickness of the resting rock raises the effective bed. Both gravity and flow over a lip use that bed. The water lab's `stoneOverhang` checks for a still waterline through contact and for excess water draining from a filled pocket.
 
-The pressure head can lie inside the stone. The surface pass finds free water below the underside or above the top before smoothing. It extends the current waterline into the rock at the edge, using the previous frame only deeper inside. A sheet spilling off a high ledge no longer pulls the lower surface up to meet it.
+The pressure head can lie inside the stone. The surface pass finds free water below the underside or above the top before smoothing. It uses the same contact test as the solver. In `stoneFilm`, a 5 mm sheet wets the top even where the underside clears the sand by 2 cm. The surface pass extends the current waterline into the rock at the edge, using the previous frame only deeper inside. A sheet spilling off a high ledge no longer pulls the lower surface up to meet it.
 
 Once a moving stone clears a cell, its pressure still decays over several frames. The free surface follows that head until the water fills the space (`stoneWake`). The underside also lets sky occlusion treat an overhang as a roof, spray pass underneath, and the sand simulation and ground probes see exposed sand in the gap.
 
-On the beach at high quality, drop `boulder_turtle` from 22 cm at (-4, -2.1) with yaw 0.12 radians at 29.63 s. One second later the largest drop in `surface.x` from the rock footprint to an adjacent open cell fell from 46 cm to 2.4 cm in this view.
+On the beach at high quality, drop `boulder_turtle` from 22 cm at (-4, -2.1) with yaw 0.12 radians at 29.63 s. One second later the largest drop in `surface.x` from the rock footprint to an adjacent open cell fell from 46 cm to 3.7 cm in this view.
 
 ## 8 Under water
 

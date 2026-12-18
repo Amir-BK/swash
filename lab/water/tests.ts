@@ -95,6 +95,23 @@ export async function stoneSurface(device: GPUDevice) {
   return { maxLevelError, ledgeDepth, minSheet, pass: maxLevelError < 1e-4 && Math.abs(ledgeDepth - 0.15) < 1e-4 && minSheet > 0 };
 }
 
+// A shallow recess in the foot is still in contact with the bed. The film on
+// top must wet the slab and stay level with the water over the rest of it.
+export async function stoneFilm(device: GPUDevice) {
+  const n = 256, top = 0.25, film = 0.005;
+  const t = await bench(device, n, () => 0, (_x, _z, b) => b > 0 ? film : 0,
+    (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 2.5 ? top : -1000);
+  t.water.seepGain = 0;
+  const centre = n * (n / 2) + n / 2;
+  t.bounds[4 * centre + 3] = 0.02;
+  device.queue.writeTexture({ texture: t.solids }, t.bounds, { bytesPerRow: n * 16 }, [n, n]);
+  await t.run(1 / 60, 1);
+  const surface = await t.read(t.water.surface), damp = await t.read(t.water.damp.read);
+  const levelError = Math.abs(surface[2 * centre] - (top + film));
+  const wetness = damp[centre];
+  return { levelError, wetness, pass: levelError < 1e-4 && wetness > 1 };
+}
+
 // A submerged block settles the last few centimetres onto flat sand. Its thickness
 // is unchanged. The pressure it exerted becomes bed height without making a wave.
 export async function stoneContact(device: GPUDevice) {
@@ -195,6 +212,7 @@ export async function runTests(n = 1024) {
   device.addEventListener('uncapturederror', (e) => console.error('[gpu]', (e as GPUUncapturedErrorEvent).error.message));
   const out: Record<string, unknown> = {};
   out.stoneSurface = await stoneSurface(device);
+  out.stoneFilm = await stoneFilm(device);
   out.stoneContact = await stoneContact(device);
   out.stoneWake = await stoneWake(device);
   out.stoneOverhang = await stoneOverhang(device);

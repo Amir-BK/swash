@@ -101,7 +101,7 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   var bed = sand;
   var press = 0.0;
   if (solid.y > sand + 0.01) {
-    if (solid.w <= sand + 0.03) {
+    if (touches_bed(solid.w, sand)) {
       bed = solid.y;
     } else {
       bed += max(min(solid.y, level) - solid.w, 0.0);
@@ -109,7 +109,7 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   }
   if (solid.x > max(solid.y, sand) + 0.01) {
     let bottom = -solid.z;
-    if (bottom <= bed + 0.03) {
+    if (touches_bed(bottom, bed)) {
       bed = solid.x;
     } else if (s.x > DRY || oldPress > 0.0 || P.reset != 0u) {
       // Floating, falling or carried: the submerged part lifts the pressure head.

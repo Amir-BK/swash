@@ -22,6 +22,11 @@ const MAX_STEPS = 20;
 const POUR_FRAMES = 16;
 /** Cells per step that deep water may cross, FLOW_COURANT_DEEP in water.wgsl; the time step keeps the fastest below it. */
 const FLOW_COURANT_DEEP = 0.3;
+// The solver and the surface must agree on which gaps are closed to water.
+const BED_CONTACT = /* wgsl */ `
+fn touches_bed(bottom: f32, bed: f32) -> bool { return bottom <= bed + 0.03; }
+`;
+
 /**
  * Seconds between resets of one drift phase; the two phases are half a period apart. Even as a raft
  * (foam_RAFT_FOLLOW in foam.wgsl) the pattern in the backwash is drawn out by about 2 : 1 per second:
@@ -200,8 +205,9 @@ export class Water {
     this.raft = makeTexture(device, { label: 'water.raft', width: Math.ceil(size / this.raftBlock), format: 'rgba16float' });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
-    const head = this.params[0].wgsl + this.impulses.wgsl + this.sourceUniform.wgsl + WORLD_WGSL + swell.wgsl + scene.shelter + SEA_WGSL;
-    const surfHead = this.params[0].wgsl + this.impulses.wgsl + noise;
+    const shared = this.params[0].wgsl + this.impulses.wgsl + BED_CONTACT;
+    const head = shared + this.sourceUniform.wgsl + WORLD_WGSL + swell.wgsl + scene.shelter + SEA_WGSL;
+    const surfHead = shared + noise;
     const solver = (entry: string) => new Kernel(device, { label: `water.${entry}`, code: head + waterCode, entry });
     const surf = (entry: string, constants?: Record<string, number>) => new Kernel(device, { label: `water.${entry}`, code: surfHead + foamLibrary + surfCode, entry, constants });
     const block = { FRONT_BLOCK: this.frontBlock };
