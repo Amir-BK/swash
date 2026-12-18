@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fd0ea"/>
+      <stop offset="0.45" stop-color="#2f97bb"/>
+      <stop offset="0.7" stop-color="#1b6f8f"/>
+    </linearGradient>
+    <linearGradient id="sand" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a77d4d"/>
+      <stop offset="0.3" stop-color="#d2ab76"/>
+      <stop offset="1" stop-color="#ecd2a3"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tile"><rect width="64" height="64" rx="15"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="64" height="64" fill="url(#sea)"/>
+    <path d="M-2 41C8 33 16 44 27 37S45 27 66 32V66H-2Z" fill="url(#sand)"/>
+    <path d="M-2 41C8 33 16 44 27 37S45 27 66 32" fill="none" stroke="#fff" stroke-opacity="0.55" stroke-width="9" stroke-linecap="round"/>
+    <path d="M-2 41C8 33 16 44 27 37S45 27 66 32" fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round"/>
+    <rect width="64" height="64" fill="url(#glass)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.3" fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="1.5"/>
+</svg>
