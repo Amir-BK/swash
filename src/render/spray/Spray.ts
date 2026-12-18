@@ -27,8 +27,8 @@ import { MAX_SHEETS, MAX_ORDERS, ORDER_FLOATS, SHEET_FLOATS, Splashes } from './
 type Rgb = readonly [number, number, number];
 
 export interface SprayInputs {
-  /** World.water: surface rg32float, flow rgba16float. */
-  water: { surface: GPUTexture; flow: GPUTexture };
+  /** World.water: surface rg32float, flow and slope (including the roller) rgba16float. */
+  water: { surface: GPUTexture; flow: GPUTexture; slope: GPUTexture };
   /** World.sand.height.read */
   sandHeight: GPUTexture;
   /** World.sand.state.read: moisture in r decides how thrown sand looks and holds together. Dry when absent. */
@@ -316,15 +316,15 @@ export class Spray {
 
     const source = this.pool[this.flip];
     const dest = this.pool[1 - this.flip];
-    const { surface, flow } = inputs.water;
+    const { surface, flow, slope } = inputs.water;
     this.surface = surface;
     this.sandHeight = inputs.sandHeight;
     const sandState = inputs.sandState ?? this.dryState;
     const all: Record<string, Resource> = {
       F, source, dest, counts: this.counts, args: this.args, landings: this.landings, orders: this.orders, smp: this.sampler,
-      surface, flow, solids: inputs.solids, sand: inputs.sandHeight, sandState,
+      surface, flow, slope, solids: inputs.solids, sand: inputs.sandHeight, sandState,
     };
-    const key = [source, surface, flow, inputs.solids, inputs.sandHeight, sandState];
+    const key = [source, surface, flow, slope, inputs.solids, inputs.sandHeight, sandState];
     const group = (name: keyof Spray['kernels']): KernelGroup => this.bind(name, key, () => k[name].group(all));
     const busy = this.active;
 

@@ -1,13 +1,13 @@
 // The water surface: refraction, absorption, reflection, foam.
 // Requires frame, common, sea (ocean/seaSample.ts), shadow, caustic, sand, ocean and noise libraries.
 
-struct Surface { level: f32, depth: f32, slope: vec2f, variance: f32, k: f32, ripple: f32 }
+struct Surface { level: f32, depth: f32, slope: vec2f, roller: vec2f, variance: f32, k: f32, ripple: f32 }
 
 // `ground`: the ground beyond the square at xz, bed_farAt (the vertices read it, see water_ground).
 fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f32>, smp: sampler, xz: vec2f, footprint: f32, ground: f32) -> Surface {
   let uv = domain_uv(xz);
   let a = sample_smooth(surf, smp, uv).xy;
-  let s = sample_smooth(slopes, smp, uv).xy;
+  let s = sample_smooth(slopes, smp, uv);
   let k = domain_mask(xz);
   // The swell beyond the square, needed only where the simulation does not reach.
   var far = vec4f(0.0);
@@ -18,7 +18,8 @@ fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f
   r.level = mix(sea, a.x, k);
   r.depth = a.y;
   if (k < 1.0) { r.depth = mix(sea - ground, a.y, k); }
-  r.slope = mix(far.yz, s, k);
+  r.slope = mix(far.yz, s.xy, k);
+  r.roller = s.zw * k;
   r.variance = far.w * (1.0 - k);
   // Short waves ride on the swell. On the face it turns forward the water converges and bunches
   // them up, behind the crest it spreads and smooths them out (hydrodynamic modulation, about 10 %
@@ -320,7 +321,13 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   // surface: rise is the change of the level at a fixed place, the slope adds the climb on the way.
   let v = textureSampleLevel(flow, smp, domain_uv(w), 0.0) * s.k;
   let climb = clamp(v.w + dot(v.xy, s.slope), -0.6, 0.6);
-  let motion = vec3f(v.x, climb, v.y) * frame_lens().z * smoothstep(0.02, 0.2, white.w);
+  // On the moving face the crest carries the pattern, even where the current is
+  // still seaward. A translating profile has no climb in its own frame.
+  let steep = length(s.slope);
+  let run = -s.slope * (s.roller.y / max(steep, 0.01));
+  let follow = 0.85 * smoothstep(0.0, 0.45, s.roller.x) * smoothstep(0.1, 0.35, steep);
+  let velocity = mix(vec3f(v.x, climb, v.y), vec3f(run.x, 0.0, run.y), follow);
+  let motion = velocity * frame_lens().z * smoothstep(0.02, 0.2, white.w);
 
   // At night the plankton of the lagoon glows where the water is stirred (frame_mood().z, world/camp): in the foam of
   // the lapping waves and of the reef, and wherever the visitor wades or something falls in. Points of blue light

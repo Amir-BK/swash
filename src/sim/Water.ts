@@ -11,6 +11,7 @@ import { makeTexture, PingPong } from '../gpu/textures.ts';
 import type { LongWaves } from '../ocean/longwaves.ts';
 import { SEA_WGSL } from '../ocean/seaSample.ts';
 import foamLibrary from '../shaders/foam.wgsl?raw';
+import noise from '../shaders/noise.wgsl?raw';
 import waterCode from './water.wgsl?raw';
 import surfCode from './surf.wgsl?raw';
 import { BEACH, type Scene } from '../world/scenes/index.ts';
@@ -89,8 +90,11 @@ export class Water {
   private readonly fronts: GPUTexture;
   /** Per block: where faces go, premultiplied (height, facing, weight), with a memory of a few frames. */
   private readonly zones: PingPong;
+  /** Per front block, travelling with the bore: velocity, breaking strength and coverage. */
+  private readonly rollers: PingPong;
   private readonly frontBlock: number;
   private readonly surfaceLevels: GPUTextureView[] = [];
+  /** Surface slope xz, local roller intensity and propagation speed in m/s. */
   readonly slope: GPUTexture;
   readonly flow: GPUTexture;
   readonly load: PingPong;
@@ -187,6 +191,7 @@ export class Water {
     const blocks = Math.ceil(size / this.frontBlock);
     this.fronts = makeTexture(device, { label: 'water.fronts', width: blocks, format: 'rgba16float' });
     this.zones = new PingPong(device, { label: 'water.zones', width: blocks, format: 'rgba16float' });
+    this.rollers = new PingPong(device, { label: 'water.rollers', width: blocks, format: 'rgba16float' });
     this.slope = makeTexture(device, { label: 'water.slope', width: w, format: 'rgba16float' });
     this.flow = makeTexture(device, { label: 'water.flow', width: w, format: 'rgba16float' });
     // The foam pattern follows the water smoothed at the scale of these blocks, the same on every quality.
@@ -195,7 +200,7 @@ export class Water {
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 
     const head = this.params[0].wgsl + this.impulses.wgsl + this.sourceUniform.wgsl + WORLD_WGSL + swell.wgsl + scene.shelter + SEA_WGSL;
-    const surfHead = this.params[0].wgsl + this.impulses.wgsl;
+    const surfHead = this.params[0].wgsl + this.impulses.wgsl + noise;
     const solver = (entry: string) => new Kernel(device, { label: `water.${entry}`, code: head + waterCode, entry });
     const surf = (entry: string, constants?: Record<string, number>) => new Kernel(device, { label: `water.${entry}`, code: surfHead + foamLibrary + surfCode, entry, constants });
     const block = { FRONT_BLOCK: this.frontBlock };
@@ -402,32 +407,38 @@ export class Water {
 
     encoder.copyTextureToTexture({ texture: this.surface }, { texture: this.surfaceOld }, [n, n]);
     const post = encoder.beginComputePass({ label: 'surf', ...profiler?.pass('surf') });
-    k.foam.dispatch(post, this.bind(k.foam, `f${par(state)}${par(foam)}${par(drift)}${sand.label}`, () => ({
-      P: this.params[0], S: state.read, foam0: foam.read, foam1: foam.write, drift0: drift.read, drift1: drift.write,
-      flowOut: this.flow, linearClamp: this.sampler, I: this.impulses, surfIn: this.surfaceBase, sandHeight: sand, raftIn: this.raft,
-    })), n, n);
-    foam.swap();
-    drift.swap();
     k.damp.dispatch(post, this.bind(k.damp, `d${par(state)}${par(damp)}${sand.label}`, () => ({
       P: this.params[0], S: state.read, damp0: damp.read, damp1: damp.write, sandHeight: sand, linearClamp: this.sampler,
     })), n, n);
     damp.swap();
-    // The raft velocity from this frame's flow, for the drift of the next one.
-    const rafts = this.raft.width;
-    k.raft.dispatch(post, this.bind(k.raft, `t${par(state)}`, () => ({ S: state.read, flowIn: this.flow, raftOut: this.raft })), rafts, rafts);
     k.compose.dispatch(post, this.bind(k.compose, `o${par(state)}${par(load)}${sand.label}`, () => ({
       P: this.params[0], S: state.read, sandHeight: sand, load: load.read, baseOut: this.surfaceBase, surfOld: this.surfaceOld, linearClamp: this.sampler,
       frontOut: this.fronts,
     })), n, n);
     const blocks = this.fronts.width;
-    const zones = this.zones;
-    k.spread.dispatch(post, this.bind(k.spread, `z${par(zones)}`, () => ({ P: this.params[0], frontIn: this.fronts, zonePrev: zones.read, zoneOut: zones.write })), blocks, blocks);
+    const { zones, rollers } = this;
+    k.spread.dispatch(post, this.bind(k.spread, `z${par(zones)}${par(state)}`, () => ({
+      P: this.params[0], S: state.read, frontIn: this.fronts, zonePrev: zones.read, zoneOut: zones.write,
+      rollerPrev: rollers.read, rollerOut: rollers.write, linearClamp: this.sampler,
+    })), blocks, blocks);
     zones.swap();
+    rollers.swap();
     // The faces, the slopes and the first mip; the other mips from there.
     k.faces.dispatch(post, this.bind(k.faces, `a${par(zones)}`, () => ({
-      P: this.params[0], base: this.surfaceBase, zone: zones.read, surfOut: this.surfaceLevels[0], slopeOut: this.slope,
+      P: this.params[0], base: this.surfaceBase, zone: zones.read, roller: rollers.read, surfOut: this.surfaceLevels[0], slopeOut: this.slope,
       mipOut: this.surfaceLevels[1], linearClamp: this.sampler,
     })), n, n);
+    // Break over the face just reconstructed, before the next step advects the foam away.
+    k.foam.dispatch(post, this.bind(k.foam, `f${par(state)}${par(foam)}${par(drift)}${par(rollers)}${sand.label}`, () => ({
+      P: this.params[0], S: state.read, foam0: foam.read, foam1: foam.write, drift0: drift.read, drift1: drift.write,
+      flowOut: this.flow, linearClamp: this.sampler, I: this.impulses, base: this.surfaceBase, sandHeight: sand, raftIn: this.raft,
+      slopeIn: this.slope, roller: rollers.read,
+    })), n, n);
+    foam.swap();
+    drift.swap();
+    // The raft velocity from this frame's flow, for the drift of the next one.
+    const rafts = this.raft.width;
+    k.raft.dispatch(post, this.bind(k.raft, `t${par(state)}`, () => ({ S: state.read, flowIn: this.flow, raftOut: this.raft })), rafts, rafts);
     for (let m = 2; m < SURFACE_MIPS; m++) {
       const side = Math.max(1, n >> m);
       k.reduce.dispatch(post, this.bind(k.reduce, `r${m}`, () => ({ mipIn: this.surfaceLevels[m - 1], mipOut: this.surfaceLevels[m] })), side, side);

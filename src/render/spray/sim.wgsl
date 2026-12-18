@@ -28,6 +28,7 @@ struct SprayOrder { a: vec4f, b: vec4f, c: vec4f, d: vec4f, e: vec4f, f: vec4f, 
 @group(0) @binding(10) var solids: texture_2d<f32>;
 @group(0) @binding(11) var sand: texture_2d<f32>;
 @group(0) @binding(12) var sandState: texture_2d<f32>;
+@group(0) @binding(13) var slope: texture_2d<f32>;
 
 const ORDER_CROWN = 0.0;
 const ORDER_JET = 1.0;
@@ -551,8 +552,9 @@ fn spray_level(xz: vec2f) -> f32 { return textureSampleLevel(surface, smp, xz / 
 fn spray_events(rate: f32, most: u32) -> u32 { return min(u32(rate + spray_rand()), most); }
 
 // Water squeezed out at one spot. The parcels leave together, the fast ones thin, the slow ones
-// broad, so they grow into a pointed tongue that tears and falls back.
-fn spray_tongue(foot: vec3f, vel: vec3f, width: f32, air: f32) {
+// broad, so they grow into a pointed tongue that tears and falls back. They share the
+// motion of their base. A stone stands still, a roller carries even the slow parts along.
+fn spray_tongue(foot: vec3f, carrier: vec3f, vel: vec3f, width: f32, air: f32) {
   let speed = length(vel);
   let parts = 4u + u32(spray_rand() * 3.0);
   for (var c = 0u; c < parts; c++) {
@@ -560,7 +562,7 @@ fn spray_tongue(foot: vec3f, vel: vec3f, width: f32, air: f32) {
     let v = vel * mix(0.28, 1.0, k) + spray_ball() * 0.05 * speed;
     let w = width * mix(1.0, 0.30, pow(k, 0.8)) * mix(0.8, 1.2, spray_rand());
     let at = foot + spray_ball() * vec3f(0.8, 0.1, 0.8) * width * (1.0 - k);
-    spray_scrap(at, v, v, w, w * mix(1.1, 1.8, spray_rand()), 0.13 * speed, air, 0.13 + 0.14 * length(v) * mix(0.7, 1.15, spray_rand()));
+    spray_scrap(at, carrier + v, v, w, w * mix(1.1, 1.8, spray_rand()), 0.13 * speed, air, 0.13 + 0.14 * length(v) * mix(0.7, 1.15, spray_rand()));
   }
 }
 
@@ -592,9 +594,10 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
   let uv = xz / F.domain + 0.5;
   if (any(uv < vec2f(0.02)) || any(uv > vec2f(0.98))) { return; }
   let f = textureSampleLevel(flow, smp, uv, 0.0);
+  let roll = textureSampleLevel(slope, smp, uv, 0.0).zw;
   let speed = length(f.xy);
   // Calm water ends here: no breaking, no strong current.
-  if (f.z < 0.05 && speed < 0.5) { return; }
+  if (f.z < 0.05 && speed < 0.5 && roll.x < 0.01) { return; }
   let s = textureSampleLevel(surface, smp, uv, 0.0).xy;
   if (s.y < 0.006) { return; }
   let area = (5.0 + 129.0 * au.x * au.x) * (5.0 + 129.0 * au.y * au.y) * 4.0 / (n * n);
@@ -648,7 +651,7 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
         // Small stones give flicks only, no sheet of water.
         if (spray_rand() < smoothstep(0.0, 0.3, face)) {
           let width = mix(0.026, 0.070, spray_rand()) * (0.5 + 0.4 * into) * coarse * mix(0.5, 1.0, face);
-          spray_tongue(base, vel, width, 0.8);
+          spray_tongue(base, vec3f(0.0), vel, width, 0.8);
         }
         spray_flicks(base, vel * mix(0.9, 1.15, face), u32(spray_rand() * mix(3.0, 12.0, tall) * mix(0.3, 1.0, face)), 0.0021 * sqrt(coarse), 0.16);
       }
@@ -666,36 +669,37 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
       let flat = dir * past * mix(0.55, 1.0, spray_rand()) - wall * past * mix(0.0, 0.35, spray_rand());
       let vel = vec3f(flat.x, up, flat.y);
       if (spray_rand() < smoothstep(0.0, 0.3, face)) {
-        spray_tongue(base, vel, mix(0.012, 0.034, spray_rand()) * (0.6 + 0.35 * past) * coarse * mix(0.5, 1.0, face), 0.85);
+        spray_tongue(base, vec3f(0.0), vel, mix(0.012, 0.034, spray_rand()) * (0.6 + 0.35 * past) * coarse * mix(0.5, 1.0, face), 0.85);
       }
       spray_flicks(base, vel, u32(spray_rand() * mix(1.5, 3.0, face)), 0.0017 * sqrt(coarse), 0.14);
     }
     return;
   }
 
-  // Spilling crests and bores. The water inside a bore that meets the backwash hardly moves, so
-  // its strength is read from the surface: height of the jump and speed of the front.
-  if (f.z < 0.05) { return; }
+  // The aerated roller ejects spray from its bulges. The raw rise is concentrated at the
+  // toe, where dividing it by the slope of the much wider drawn face overestimates speed.
+  if (roll.x < 0.01) { return; }
   let west = spray_level(xz - vec2f(0.1, 0.0));
   let east = spray_level(xz + vec2f(0.1, 0.0));
   let north = spray_level(xz - vec2f(0.0, 0.1));
   let south = spray_level(xz + vec2f(0.0, 0.1));
-  let slope = vec2f(east - west, south - north) / 0.2;
-  let steep = length(slope);
+  let gradient = vec2f(east - west, south - north) / 0.2;
+  let steep = length(gradient);
   if (steep < 0.04) { return; }
-  let run = -slope / steep;
+  let run = -gradient / steep;
   let jump = clamp(spray_level(xz - run * 0.24) - spray_level(xz + run * 0.24), 0.0, 1.2);
   let drive = sqrt(9.81 * jump);
-  let front = clamp(max(f.w, 0.0) / steep, 0.4 * drive, 2.2 * drive);
-  let power = f.z * smoothstep(0.035, 0.22, jump) * smoothstep(0.01, 0.06, s.y) * smoothstep(0.03, 0.4, f.w);
+  let front = roll.y;
+  let carrier = vec3f(run.x, 0.0, run.y) * front;
+  let power = roll.x * smoothstep(0.08, 0.85, roll.x) * smoothstep(0.035, 0.22, jump) * feed;
   if (power < 0.003) { return; }
-  for (var c = spray_events(budget * 2000.0 * power, 4u); c > 0u; c--) {
+  for (var c = spray_events(budget * 650.0 * power, 4u); c > 0u; c--) {
     let turn = spray_gauss() * 0.4;
     let d = vec2f(run.x * cos(turn) - run.y * sin(turn), run.x * sin(turn) + run.y * cos(turn));
     let up = drive * mix(0.22, 1.05, pow(spray_rand(), 2.0)) + 0.10;
-    let vel = vec3f(d.x, 0.0, d.y) * front * mix(0.9, 1.2, spray_rand()) + vec3f(0.0, up, 0.0);
-    spray_tongue(base, vel, mix(0.007, 0.030, pow(spray_rand(), 2.5)) * (0.6 + 0.45 * drive) * coarse, 0.9);
-    spray_flicks(base, vel * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
+    let kick = vec3f(d.x, 0.0, d.y) * drive * mix(0.05, 0.4, spray_rand()) + vec3f(0.0, up, 0.0);
+    spray_tongue(base, carrier, kick, mix(0.007, 0.030, pow(spray_rand(), 2.5)) * (0.6 + 0.45 * drive) * coarse, 0.9);
+    spray_flicks(base, carrier + kick * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
   }
   let gust = length(F.wind);
   if (spray_rand() < F.gain * 10.0 * power * smoothstep(0.12, 0.5, jump) * (0.4 + 0.3 * max(gust - 3.0, 0.0)) * area * F.dt) {

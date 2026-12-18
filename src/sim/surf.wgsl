@@ -5,9 +5,9 @@
 // membrane under stones. The solver captures a bore as a step one or two cells wide, a wall of
 // glass: compose also notes the steep drops per block of cells, spread finds the fronts among them
 // and marks where their faces go, and faces cuts the high side of each front back into a face whose
-// width follows its height, steepest near the toe and rounding off into the crest. The toe stays
-// where the solver has it, so the face lies over water the front has already passed and carries
-// its foam. faces also writes the slopes and the first mip, reduce the mips the mesh needs far away.
+// width follows its height. On breaking waves a turbulent roller travels with the jump. faces
+// writes its local intensity alongside the slopes, and the first mip, reduce the mips the mesh
+// needs far away. foam then sheds foam from that roller into the current.
 // None of the faces feed back into the solver, which never reads the drawn surface.
 
 @group(0) @binding(0) var<uniform> P: WaterParams;
@@ -22,7 +22,7 @@
 @group(0) @binding(9) var sandHeight: texture_2d<f32>;
 @group(0) @binding(10) var load: texture_2d<f32>;
 @group(0) @binding(11) var surfOut: texture_storage_2d<rg32float, write>;
-@group(0) @binding(12) var surfIn: texture_2d<f32>;
+@group(0) @binding(12) var slopeIn: texture_2d<f32>;
 @group(0) @binding(13) var slopeOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(14) var surfOld: texture_2d<f32>;
 @group(0) @binding(15) var baseOut: texture_storage_2d<rg32float, write>;
@@ -39,6 +39,9 @@
 @group(0) @binding(26) var flowIn: texture_2d<f32>;
 @group(0) @binding(27) var damp0: texture_2d<f32>;
 @group(0) @binding(28) var damp1: texture_storage_2d<r32float, write>;
+@group(0) @binding(29) var rollerPrev: texture_2d<f32>;
+@group(0) @binding(30) var rollerOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(31) var roller: texture_2d<f32>;
 
 const DRY = 0.0004;
 // Cells per block of the raft velocity; set per quality so that a block is about 37 cm.
@@ -104,7 +107,7 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let zx = select(z, E.x + E.w, E.x > DRY) - select(z, W.x + W.w, W.x > DRY);
   let zz = select(z, So.x + So.w, So.x > DRY) - select(z, No.x + No.w, No.x > DRY);
   let steep = length(vec2f(zx, zz)) / (2.0 * P.dx);
-  var breaking = smoothstep(0.10, 0.36, rise / celerity) * smoothstep(0.10, 0.34, steep) * smoothstep(0.004, 0.03, h);
+  let breaking = smoothstep(0.10, 0.36, rise / celerity) * smoothstep(0.10, 0.34, steep) * smoothstep(0.004, 0.03, h);
   // Water thrown against something solid: only the velocity into the wall counts,
   // so a stone resting in a gentle current stays clean.
   let into = max(max(W.y, 0.0) * smoothstep(0.02, 0.10, E.w - z), max(-C.y, 0.0) * smoothstep(0.02, 0.10, W.w - z))
@@ -122,8 +125,26 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let div = (C.y - W.y + C.z - No.z) / P.dx;
   f.x *= 1.0 - clamp(div * dt, -0.10, 0.10) * smoothstep(0.0, 0.01, h);
 
-  f.x += (breaking * P.foamGain * 9.0 + slam * 2.2 + tip * 1.6) * dt;
-  f.y += (breaking * 5.0 + slam * 1.5) * dt;
+  // The solver jump is only a few cells wide. On a bore, entrain air across the turning
+  // face instead. Replenish towards the local capacity in about 50 ms, independent of cell
+  // size and even when water keeps pace with the bore. Once shed, the foam just drifts
+  // and decays. Weak ripples and the swash still make foam directly where the water rises.
+  let face = textureLoad(slopeIn, i, 0).zw;
+  var direct = breaking;
+  var carry = vec2f(0.0);
+  var follow = 0.0;
+  if (face.y > 0.0 && h > DRY) {
+    let roll = front_roller(uv);
+    carry = roll.xy;
+    direct *= 1.0 - smoothstep(0.0, 0.65, roll.z) * smoothstep(0.005, 0.06, h);
+    let capacity = vec2f(1.1 * P.foamGain, 0.6) * face.x;
+    let fill = max(capacity - f.xy, vec2f(0.0)) * (1.0 - exp(-dt / 0.05));
+    f.x += fill.x;
+    f.y += fill.y;
+    follow = 0.85 * smoothstep(0.0, 0.45, face.x);
+  }
+  f.x += (direct * P.foamGain * 9.0 + slam * 2.2 + tip * 1.6) * dt;
+  f.y += (direct * 5.0 + slam * 1.5) * dt;
   // Sand is stirred up where fast water meets a shallow bed.
   f.z += smoothstep(0.35, 1.5, speed) * smoothstep(0.6, 0.03, h) * smoothstep(DRY, 0.01, h) * 1.1 * dt;
 
@@ -163,12 +184,12 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   if (solid) {
     f = vec4f(around.xyz / around.w, line);
   } else {
-    // Last frame's surface before the faces: the water climbs as high as the solver has it.
-    let raw = textureLoad(surfIn, i, 0).xy;
-    let last = vec2f(raw.x, select(raw.y, -1.0 - raw.y, raw.y < 0.0));
+    // Surface before the faces: the water climbs as high as the solver has it.
+    let raw = textureLoad(base, i, 0).xy;
+    let depth = select(raw.y, -1.0 - raw.y, raw.y < 0.0);
     let climb = min(speed * speed / (2.0 * P.g) * 2.0 + 0.35 * slam + 0.15 * breaking, 0.7);
     f.w = max(mix(textureLoad(foam0, i, 0).w, line, 0.2) - 0.004 * dt, ground);
-    if (last.y > 0.004) { f.w = max(f.w, last.x + climb); }
+    if (depth > 0.004) { f.w = max(f.w, raw.x + climb); }
   }
   if (P.reset != 0u) { f.w = ground; }
   textureStore(foam1, i, f);
@@ -179,7 +200,8 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   // water go along with it, or their stale drift would draw the lace at their rim out into threads.
   let rf = front_smooth(raftIn, (vec2f(i) + 0.5) / (f32(RAFT_BLOCK) * vec2f(textureDimensions(raftIn))));
   let along = max(max(smoothstep(DRY, 0.004, h), f32(solid)), smoothstep(0.5, 0.9, rf.z)) * smoothstep(0.02, 0.1, rf.z);
-  let drifting = mix(surface, rf.xy / max(rf.z, 1e-3), foam_RAFT_FOLLOW * along);
+  let raftVel = mix(surface, rf.xy / max(rf.z, 1e-3), foam_RAFT_FOLLOW * along);
+  let drifting = mix(raftVel, carry, follow);
   let upstream = uv - drifting * dt / (P.dx * size);
   // Where the pattern is still drawn out, it slips (foam_drift_relax). Neighbours without water hold a
   // stale drift and stand in with the cell itself.
@@ -374,15 +396,10 @@ const FRONT_REACH = 1.1;
 const FRONT_SPREAD = 5;
 // Most taps along a face; beyond that they move further apart than 1.2 cells.
 const FRONT_TAPS = 20;
-// Share of the new zone map per frame. Small fronts in the swash come and go with every ripple; the
-// zones keep a short memory so that their faces do not flicker. A front moves a few centimetres per
-// frame, the zones reach a block ahead of it, so the lag never shows.
-const FRONT_FRESH = 0.3;
-
-// Toe to crest: one and a half times the height plus a few centimetres. A 45 cm bore gets a face
-// of 72 cm, steepest at about 53 degrees; a 7 cm swash lip one of 15 cm.
-fn front_width(height: f32, dx: f32) -> f32 {
-  return clamp(1.5 * height + 0.05, 2.5 * dx, FRONT_REACH);
+// The lip in the swash stays short. Over water the roller spreads back from the toe, to a
+// mean face angle of about 20 degrees in developed surf.
+fn front_width(height: f32, strength: f32) -> f32 {
+  return clamp(mix(1.5, 2.7, strength) * height + 0.05, 2.5 * P.dx, FRONT_REACH);
 }
 
 // Share of the height reached at t = distance behind the toe / width: a short concave foot,
@@ -481,8 +498,28 @@ fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 }
 
 var<workgroup> front_raw: array<vec4f, 400>;    // 20 x 20 blocks: what spread covers, plus one around
-var<workgroup> front_found: array<vec4f, 324>;  // 18 x 18: height of the front in each block, and its direction
+var<workgroup> front_found: array<vec4f, 324>;  // 18 x 18: height, direction and speed
+var<workgroup> front_strength: array<f32, 324>;
 var<workgroup> front_seen: atomic<u32>;
+
+// Sample on opposite sides of the jump, out of the one or two cells where the solver
+// resolves it. Shallow-water jump speed relative to the high water, plus its current.
+// Only flow converging over wet ground can sustain a roller. No white wall on a bank,
+// across a stone, on a retreating step or at the edge running up the sand.
+fn front_motion(b: vec2i, dir: vec2f, height: f32) -> vec2f {
+  let size = vec2f(textureDimensions(S));
+  let centre = (vec2f(b) + 0.5) * f32(FRONT_BLOCK);
+  let offset = dir * f32(FRONT_BLOCK);
+  let high = textureSampleLevel(S, linearClamp, (centre - offset) / size, 0.0);
+  let low = textureSampleLevel(S, linearClamp, (centre + offset) / size, 0.0);
+  let jump = min(height, max(high.x + high.w - low.x - low.w, 0.0));
+  let h = max(high.x, 0.01);
+  let ahead = max(h - jump, 0.0);
+  let speed = dot(high.yz, dir) + sqrt(0.5 * P.g * ahead * (h + ahead) / h);
+  let strength = smoothstep(0.05, 0.20, jump) * smoothstep(0.01, 0.07, low.x)
+               * smoothstep(0.12, 0.55, dot(high.yz - low.yz, dir)) * smoothstep(0.15, 0.7, speed);
+  return vec2f(clamp(speed, 0.0, 6.0), strength);
+}
 
 // Finds the fronts, then carries every one back over the width of its face and a little forward.
 // Output is premultiplied by the weight w, so that interpolating between blocks and frames stays
@@ -510,37 +547,57 @@ fn spread(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local
     let ahead = front_raw[(y + toward.y) * 20 + x + toward.x];
     // Swell and the rings of a thrown pebble are far below these slopes.
     let height = smoothstep(0.35, 0.9, c.z) * max(max(c.x, behind.x) - min(c.y, ahead.y) - 0.015, 0.0);
-    front_found[k] = vec4f(height, dir, 0.0);
+    var motion = vec2f(0.0);
+    if (height > 0.05) { motion = front_motion(corner + vec2i(x, y), dir, height); }
+    front_found[k] = vec4f(height, dir, motion.x);
+    front_strength[k] = motion.y;
     if (height > 0.004) { atomicOr(&front_seen, 1u); }
   }
   workgroupBarrier();
   let b = vec2i(wid.xy * 8u + local.xy);
   let seen = atomicLoad(&front_seen);
   if (any(b >= blocks)) { return; }
-  let fresh = select(FRONT_FRESH, 1.0, P.reset != 0u);
-  let before = textureLoad(zonePrev, b, 0);
+  let fresh = select(1.0 - exp(-P.frameDt / 0.048), 1.0, P.reset != 0u);
   if (seen == 0u) {
-    textureStore(zoneOut, b, before * (1.0 - fresh));
+    textureStore(zoneOut, b, textureLoad(zonePrev, b, 0) * (1.0 - fresh));
+    textureStore(rollerOut, b, vec4f(0.0));
     return;
   }
   let span = P.dx * f32(FRONT_BLOCK);
   let reach = min(i32(ceil(FRONT_REACH / span + 1.75)), FRONT_SPREAD);
-  var best = 0.0;
-  var keep = vec4f(0.0);
+  var coverage = 0.0;
+  var sum = vec4f(0.0);
+  var moving = vec3f(0.0);
   for (var y = -reach; y <= reach; y++) {
     for (var x = -reach; x <= reach; x++) {
-      let f = front_found[(i32(local.y) + FRONT_SPREAD + y) * 18 + i32(local.x) + FRONT_SPREAD + x];
+      let j = (i32(local.y) + FRONT_SPREAD + y) * 18 + i32(local.x) + FRONT_SPREAD + x;
+      let f = front_found[j];
       if (f.x < 0.004) { continue; }
       // From the front's block to this one: behind it up to the width of its face, ahead only
       // to the next block, so the toe itself lies well inside.
       let r = -vec2f(f32(x), f32(y)) * span;
-      let width = front_width(f.x, P.dx);
+      let strength = front_strength[j];
+      let width = front_width(f.x, strength);
       let w = (1.0 - smoothstep(width + 0.75 * span, width + 1.75 * span, length(r)))
             * (1.0 - smoothstep(0.75 * span, 1.75 * span, dot(r, f.yz)));
-      if (f.x * w > best) { best = f.x * w; keep = vec4f(f.x, f.yz, w); }
+      // Favour strong nearby drops without letting one tall block set the height and
+      // direction of an entire stretch of crest, then lose it to another in one frame.
+      let weight = w * f.x * f.x / (1.0 + dot(r, r) / (span * span));
+      coverage = max(coverage, w);
+      sum += vec4f(f.xyz, 1.0) * weight;
+      moving += vec3f(f.yz * f.w, strength) * weight;
     }
   }
-  textureStore(zoneOut, b, mix(before, vec4f(keep.x * keep.w, keep.yz * keep.w, keep.w), fresh));
+  let inv = 1.0 / max(sum.w, 1e-8);
+  let next = moving * inv;
+  // Follow the bore, even against the backwash. The shape only needs a few frames of
+  // memory, the entrained air builds and drains over a fraction of a turnover.
+  let uv = (vec2f(b) + 0.5 - next.xy * next.z * (P.frameDt / span)) / vec2f(blocks);
+  let before = textureSampleLevel(zonePrev, linearClamp, uv, 0.0);
+  let prior = textureSampleLevel(rollerPrev, linearClamp, uv, 0.0);
+  let charge = select(1.0 - exp(-P.frameDt / 0.12), 1.0, P.reset != 0u);
+  textureStore(zoneOut, b, mix(before, sum * (coverage * inv), fresh));
+  textureStore(rollerOut, b, mix(prior, vec4f(next, 1.0) * coverage, charge));
 }
 
 // Cubic B-spline in four bilinear taps, smooth to the second derivative.
@@ -563,27 +620,57 @@ fn front_smooth(t: texture_2d<f32>, uv: vec2f) -> vec4f {
        + (textureSampleLevel(t, linearClamp, vec2f(a.x, c.y), 0.0) * g0.x + textureSampleLevel(t, linearClamp, vec2f(c.x, c.y), 0.0) * g1.x) * g1.y;
 }
 
+// Coverage tapers the roller's strength at its edges, but not its velocity.
+fn front_roller(uv: vec2f) -> vec3f {
+  let r = front_smooth(roller, uv);
+  return vec3f(r.xy / max(r.w, 0.01), r.z);
+}
+
+// Unresolved eddies travel with the roller for part of a second. Trace to the middle of
+// two overlapping turnover intervals. Each pattern is replaced only at zero weight,
+// so the coordinates stay local even when the front turns or the simulation runs for hours.
+fn front_eddy(p: vec2f, velocity: vec2f, time: f32, scale: f32, period: f32) -> f32 {
+  let t = time / period;
+  let a = fract(t) - 0.5;
+  let b = fract(t + 0.5) - 0.5;
+  let w = smoothstep(0.0, 0.5, abs(a));
+  let travel = velocity * period;
+  let u = (p - a * travel) * scale + 31.0 * fract(floor(t) * 0.618034);
+  let v = (p - b * travel) * scale + 47.0 * fract(floor(t + 0.5) * 0.414214) + 71.0;
+  return mix(gnoise(u), gnoise(v), w) * inverseSqrt(w * w + (1.0 - w) * (1.0 - w));
+}
+
 // One cell of the drawn surface. Near a front every cell looks ahead, towards the low side, over
 // the width of the face: the share of that stretch that is still high water is how far up the face
-// it stands. Ahead of the toe nothing changes, behind the crest nothing either. The level is only
-// ever lowered, so neither the water ahead nor dry sand is lifted.
-fn front_face(i: vec2i, size: vec2f) -> vec2f {
+// it stands. Return level and depth, roller intensity and propagation speed.
+fn front_face(i: vec2i, size: vec2f) -> vec4f {
   let c = textureLoad(base, i, 0).xy;
-  if (c.y < 0.0) { return vec2f(c.x, -1.0 - c.y); }
+  if (c.y < 0.0) { return vec4f(c.x, -1.0 - c.y, 0.0, 0.0); }
   let uv = (vec2f(i) + 0.5) / size;
   let zn = front_smooth(zone, uv);
-  if (zn.w < 0.01) { return c; }
+  if (zn.w < 0.01) { return vec4f(c, 0.0, 0.0); }
   let height = zn.x / zn.w;
   let facing = zn.yz / zn.w;
   // Where fronts facing different ways meet, the direction is unsure: leave the surface alone.
   let sure = smoothstep(0.35, 0.7, length(facing)) * smoothstep(0.004, 0.02, height);
   let dir = facing / max(length(facing), 1e-6);
-  let width = front_width(height, P.dx);
+  let roll = front_roller(uv);
+  let strength = roll.z * sure * smoothstep(0.005, 0.06, c.y);
+  var boil = 0.0;
+  if (strength > 0.005) {
+    let p = (vec2f(i) + 0.5 - 0.5 * size) * P.dx;
+    let time = P.time - P.dt + P.frameDt;
+    boil = clamp(1.2 * front_eddy(p, roll.xy, time, 1.6, 1.2)
+               + 0.7 * front_eddy(p, roll.xy, time, 4.2, 0.65), -1.0, 1.0);
+  }
+  let width = clamp(front_width(height, strength) * (1.0 - 0.32 * strength * boil), 2.5 * P.dx, FRONT_REACH);
   // Taps a fixed distance apart, the last one covering what is left of the width: a face that
   // grows a little gets a little more, never a whole tap at once.
   let gap = max(1.2 * P.dx, width / f32(FRONT_TAPS));
   let taps = min(i32(ceil(width / gap)), FRONT_TAPS);
   var sum = 0.0;
+  var body = 0.0;
+  var overturn = 0.0;
   var done = 0.0;
   var held = c.x;
   for (var k = 0; k < taps; k++) {
@@ -593,15 +680,26 @@ fn front_face(i: vec2i, size: vec2f) -> vec2f {
     // Through a stone the level in front of it holds. Stones carry depth -1 - depth, so the filtered
     // depth tells how much of the tap lies in one, and the hold fades in at its rim instead of
     // switching from one frame to the next.
-    held = mix(q.x, held, clamp(-q.y, 0.0, 1.0));
-    let reached = front_profile(far / width);
+    let level = mix(q.x, held, clamp(-q.y, 0.0, 1.0));
+    // Each drop carries a bell-shaped roller from toe to crest. Air is drawn in on
+    // its forward side, before the water rises to the crest. Flat water gives zero.
+    let t = near / width;
+    let bell = (held - level) * (16.0 * t * t * (1.0 - t) * (1.0 - t));
+    body += bell;
+    overturn += bell * 2.0 * (1.0 - t);
+    held = level;
+    let reached = mix(front_profile(far / width), smoothstep(0.0, width, far), 0.35 * strength);
     sum += (reached - done) * held;
     done = reached;
   }
-  // Lower only, with a soft start so the edge of the face leaves no crease.
+  // Cut back the high side with a soft start. Only the aerated body can bulge above
+  // it, where the same turnover feeds fresh foam and throws off spray.
   let drop = c.x - sum;
   let cut = select(0.0, select(drop - 0.005, drop * drop / 0.02, drop < 0.01), drop > 0.0) * zn.w * sure;
-  return vec2f(c.x - cut, max(c.y - cut, 0.0));
+  let core = strength * clamp(body / max(height, 0.05), 0.0, 1.0);
+  let lift = core * min(height, 0.45) * (0.13 + 0.32 * boil);
+  let intensity = strength * clamp(overturn / max(height, 0.05), 0.0, 1.0) * (1.0 + 0.8 * boil);
+  return vec4f(c.x - cut + lift, max(c.y - cut + lift, 0.0), intensity, select(0.0, length(roll.xy), strength > 0.005));
 }
 
 // Level of a coarser texel: it follows the wet part, so beaches do not pull the water up along
@@ -611,7 +709,7 @@ fn front_coarse(a: vec2f, b: vec2f, c: vec2f, d: vec2f) -> vec2f {
   return vec2f(dot(w, vec4f(a.x, b.x, c.x, d.x)) / (w.x + w.y + w.z + w.w), 0.25 * (a.y + b.y + c.y + d.y));
 }
 
-var<workgroup> front_final: array<vec2f, 100>;  // this workgroup's 8 x 8 cells and one around
+var<workgroup> front_final: array<vec4f, 100>;  // this workgroup's 8 x 8 cells and one around
 
 // The drawn surface with its faces, its slopes and its first mip in one go: a workgroup computes
 // its cells and a ring around them, so the slopes need no second pass.
@@ -626,7 +724,7 @@ fn faces(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local:
   workgroupBarrier();
   let i = vec2i(wid.xy * 8u + local.xy);
   let centre = (local.y + 1u) * 10u + local.x + 1u;
-  textureStore(surfOut, i, vec4f(front_final[centre], 0.0, 0.0));
+  textureStore(surfOut, i, front_final[centre]);
   var z: array<f32, 9>;
   for (var y = 0u; y < 3u; y++) {
     for (var x = 0u; x < 3u; x++) { z[y * 3u + x] = front_final[centre + y * 10u + x - 11u].x; }
@@ -634,10 +732,9 @@ fn faces(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local:
   let k = 1.0 / (8.0 * P.dx);
   let sx = (z[2] + 2.0 * z[5] + z[8] - z[0] - 2.0 * z[3] - z[6]) * k;
   let sz = (z[6] + 2.0 * z[7] + z[8] - z[0] - 2.0 * z[1] - z[2]) * k;
-  let curv = (z[1] + z[3] + z[5] + z[7] - 4.0 * z[4]) / (P.dx * P.dx);
-  textureStore(slopeOut, i, vec4f(sx, sz, curv, 0.0));
+  textureStore(slopeOut, i, vec4f(sx, sz, front_final[centre].zw));
   if ((local.x & 1u) == 0u && (local.y & 1u) == 0u) {
-    textureStore(mipOut, i / 2, vec4f(front_coarse(front_final[centre], front_final[centre + 1u], front_final[centre + 10u], front_final[centre + 11u]), 0.0, 0.0));
+    textureStore(mipOut, i / 2, vec4f(front_coarse(front_final[centre].xy, front_final[centre + 1u].xy, front_final[centre + 10u].xy, front_final[centre + 11u].xy), 0.0, 0.0));
   }
 }
 

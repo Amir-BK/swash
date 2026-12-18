@@ -178,6 +178,12 @@ fn spray_drop_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u3
   if (kind < SPRAY_MIST) { opacity *= smoothstep(90.0, 45.0, radius); }
   if (kind == SPRAY_SAND) { opacity *= smoothstep(p.life, p.life - 0.35, p.age); }
   if (kind == SPRAY_SHEAF) { opacity *= smoothstep(p.life, p.life - 0.3, p.age); }
+  if (kind == SPRAY_VEIL) {
+    // A torn sheet emerges from the water over several frames and rejoins it on
+    // landing. The sprite corners can still stick out when its centre is submerged.
+    let level = textureSampleLevel(surface, smp, p.pos.xz / V.domain + 0.5, 0.0).x;
+    opacity *= smoothstep(0.0, 0.045, p.age) * smoothstep(-0.3, 0.8, (p.pos.y - level) / p.radius);
+  }
   var heapFlag = 0u;
   var heapNormal = vec3f(0.0, 1.0, 0.0);
   if (kind == SPRAY_HEAP) {

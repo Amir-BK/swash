@@ -290,6 +290,14 @@ The engine, measured in the solver: default swell direction -9°, quality high, 
 - A variant with 85 % in the groundswell (`regular` 0.85) gives a moving offset of 0.55-0.64 s and a height variation of 0.15-0.20. It also gives 15 % small waves, 18 lulls per hour, a period std of 0.42 s and swash crests within 7-8.5 s for 55 %.
 - 60 s are too short for these statistics: a 60 s run holds about 8 waves, 2 of which did not break in the band, and put the median breaking onset at 11.2 m (single carrier) and 7.7 m (short-crested). Over 300 s both break at a median of 9.5-9.6 m.
 
+### 7.3 The moving foam front
+
+Follow a short stretch of a broken wave past the rocks at the waterline. The whole line can stay white, but its face should swell, fold and thin locally. In successive frames the same bulges should move in, with spray peeling off above them. At the toe there should be water showing through. The wake can drift back out to sea while the roller moves in.
+
+- [Haller and Catalán (2009)](https://doi.org/10.1029/2008JC005185) measured a rise in mean brightness from the roller toe to the crest. [Martins et al. (2018)](https://doi.org/10.1029/2017JC013369) tracked changes in the angle and length of individual bores. Even a nearly straight mean front has a fluctuating toe and turbulent surface ([Wang, Leng and Chanson, 2017](https://staff.civil.uq.edu.au/h.chanson/reprints/Wang_Leng_Chanson_eacm_2017.pdf)).
+- In [Crest](https://crest.readthedocs.io/en/4.15.1/user/ocean-simulation.html#foam), breaking deposits foam that persists and dissipates. [Houdini Whitewater](https://www.sidefx.com/docs/houdini/fluid/whitewater) derives spray, foam and bubbles from the liquid motion and carries particles with the flow. In Swash the shallow-water jump is only a few cells wide. Emitting everything at that step concentrates the white water at the toe and makes its supply depend on the grid. Dividing the rise there by the slope of the much wider drawn face also launches spray too fast.
+- In `src/sim/surf.wgsl`, depth and convergence across the jump drive a roller that travels at the estimated bore speed. Its strength responds over 0.12 s. The face broadens with that strength, with a nominal length of 2.7 jump heights plus 5 cm in developed surf, limited to 1.1 m. Eddies in the moving frame shape the surface and feed air into its forward slope. Foam builds towards the local capacity over 0.05 s. Spray starts on the bulges and inherits the front speed. These are visual scales for the small surf here. The solver still evolves the original water columns.
+
 ## 8 Under water
 
 | Quantity | Value |
