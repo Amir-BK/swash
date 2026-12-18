@@ -2,7 +2,9 @@
 
 A beach in real time in the browser. Ocean, surf and sand are simulated on the GPU, with three.js and WebGPU. Waves run up and back, foam, leave swash marks behind and wet the sand. You can dig, throw stones and walk into the water. The sound of the surf is synthesised live from the simulation.
 
-![Swash: surf running up a beach between granite boulders](docs/images/swash.jpg)
+**[Try it live](https://zicore.github.io/swash/)** (needs a browser with WebGPU) · [Project page](https://zicore.dev/projects/swash)
+
+[![Swash: surf running up a beach between granite boulders](docs/images/swash.jpg)](https://zicore.github.io/swash/)
 
 *Swash* is the thin sheet of water that runs up the beach after a wave has broken, and back down again.
 
