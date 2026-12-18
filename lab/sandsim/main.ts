@@ -192,7 +192,7 @@ const setStep = (fn: typeof onStep): void => { onStep = fn; };
 lab.ready({
   advance, view, render, timing, sand, water, pool, stones, addStone, placeStone, sun, camera, groundAt, step, device, pebbles, layPebbles,
   onStep: setStep,
-  checks: sandChecks({ device, sand, water, advance, onStep: setStep, addStone, placeStone, stones }),
+  checks: sandChecks({ device, pool, sand, water, advance, onStep: setStep, addStone, placeStone, stones }),
   read: (tex: GPUTexture, channels = 1) => downloadFloats(device, tex, channels),
   ms: () => Object.fromEntries([...profiler.ms].map(([k, v]) => [k, +v.toFixed(3)])),
 });

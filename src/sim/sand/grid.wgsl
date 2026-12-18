@@ -4,13 +4,13 @@
 // Work is done in tiles of 16 x 16 cells that sleep when nothing changes. A
 // tile reads a border of four cells, runs four explicit steps in workgroup
 // memory and writes its own cells: the result equals four passes over the whole
-// grid. Every flux is a function of the two cells it connects and is evaluated
-// identically on both sides, so sand is neither made nor lost. One deliberate exception: sand that a body
+// grid. Both sides of a face evaluate the same flux, so sand is neither made
+// nor lost. One deliberate exception: sand that a body
 // presses straight down packs below it in part instead of going out (sandsim_packs).
 //
-// Bodies: no cell of this grid ever holds sand above the underside of a body
-// (plus the bearing). What is above is pushed aside to the neighbours. Near the
-// visitor, sand that is still below a body after the slides of a step stays in
+// Bodies: sand pressed below a body pushes out towards the edges of its print.
+// On the main grid the excess above its underside (plus the bearing) supplies
+// that pressure. Near the visitor, what remains after the slides of a step stays in
 // transit (`excess`), out of sight, and is put down around the body over the next
 // steps, ahead of a body that moves and beside it, never into the furrow it leaves (sandsim_ahead,
 // sandsim_onward). It leaves the body only as transit and lands on open sand no steeper than the angle
@@ -180,7 +180,8 @@ const sandsim_SPILL = 0.6;
 
 // The neighbours of an open cell as last step left them. low: height of the lowest one whose sand no body lies on
 // (as `roof` in evolve: a body that hangs higher above it, under an overhang or between two rocks, leaves it open),
-// 1e9 where there is none; step: the way to it. top: the lowest surface of a loose body that lies on a neighbour,
+// 1e9 where there is none; step: the way to it, or back under the stone in a blind pocket.
+// top: the lowest surface of a loose body that lies on a neighbour,
 // 1e9 where none does. For the angle of repose that surface is the neighbour's height (sandsim_lands,
 // sandsim_offFlank): sand beside a body stands on it as on sand. Fixed bodies may be buried, see sandsim_paint.
 struct sandsim_Around { low: f32, step: vec2f, top: f32 }
@@ -188,6 +189,7 @@ fn sandsim_around(c: vec2i) -> sandsim_Around {
   let last = vec2i(i32(P.size) - 1);
   let solids = vec2f(textureDimensions(solidTex));
   var a = sandsim_Around(1.0e9, vec2f(0.0), 1.0e9);
+  var contact = 1.0e9;
   for (var k = 0; k < 4; k++) {
     let o = select(select(vec2i(0, -1), vec2i(0, 1), k == 2), select(vec2i(-1, 0), vec2i(1, 0), k == 0), k < 2);
     let n = c + o;
@@ -198,26 +200,35 @@ fn sandsim_around(c: vec2i) -> sandsim_Around {
     if (!(body.x < y + 0.06) || (body.y > -500.0 && y >= body.y - sandsim_HELD)) {
       if (y < a.low) { a.low = y; a.step = vec2f(o); }
     } else if (body.y < -500.0) {
+      // The only way out of a gap surrounded by the print is through the sand under the stone.
+      // There the squeeze spreads the load again, including towards other openings.
+      if (y < contact) {
+        contact = y;
+        if (a.low > 1.0e8) { a.step = vec2f(o); }
+      }
       // r of the solid map is the top of what stands there; below the underside it missed the body.
       let top = textureLoad(solidTex, vec2i(uv * solids), 0).x;
       if (top > body.x) { a.top = min(a.top, top); }
     }
   }
+  // Even if the coarser solid map missed the whole edge, the sand in contact with it is known.
+  if (a.top > 1.0e8) { a.top = contact; }
   return a;
 }
 
-// How much of the transit `given` lands on the open cell c of height h; the rest runs on to the lowest open
-// neighbour (end of evolve). Sand that a body pushed out does not pile up beside it in a column a cell wide,
-// which the slides would take seconds to bring down: it lands as an avalanche lays it, no steeper than
-// sandsim_SPILL over the sand below it (Sumner et al., "Animating sand, mud, and snow", 1999: what a body
-// displaces is put on the edge of its print and eroded to the angle of repose). The surface of a body beside it
-// counts as a neighbour as well (sandsim_Around.top): what would stand steeper over it would lie on the body, which
-// this grid cannot hold (no cell has sand above a body), and runs on to the lowest open neighbour instead, unless
-// that lies higher still. Taken (negative) transit lands.
+// Height supported at an outlet of the print. Displaced sand settles at the angle of repose over the
+// lowest neighbour, including the flank of a body (Sumner et al., "Animating sand, mud, and snow", 1999).
+fn sandsim_spillHeight(a: sandsim_Around) -> f32 {
+  return min(a.low, a.top) + sandsim_SPILL * P.dx;
+}
+
+// How much of the transit lands on open sand. What cannot stand on the flank runs on to the lowest
+// open neighbour unless that lies higher still. In a blind pocket none lands, and a.step sends the load
+// back under the stone (end of evolve). Taken (negative) transit lands.
 fn sandsim_landsWith(a: sandsim_Around, h: f32, given: i32) -> i32 {
   if (given <= 0) { return given; }
-  if (a.low > 1.0e8) { return given; }
-  let room = max(min(a.low, a.top) + sandsim_SPILL * P.dx, a.low) - h;
+  if (a.low > 1.0e8) { return 0; }
+  let room = max(sandsim_spillHeight(a), a.low) - h;
   return min(i32(floor(clamp(room, 0.0, f32(given) / sandsim_EXCESS) * sandsim_EXCESS)), given);
 }
 fn sandsim_lands(c: vec2i, h: f32, given: i32) -> i32 { return sandsim_landsWith(sandsim_around(c), h, given); }
@@ -697,13 +708,25 @@ fn sandsim_slide(b: u32, i: u32, j: u32, t: u32) -> f32 {
   let pj = max(hj - wRoof[j], 0.0);
   if (pi + pj > 0.0) {
     // Not back into the furrow: a cell below a moving body gives nothing to the side it comes from.
-    let flux = 0.235 * (pi - pj);
-    let giver = select(j, i, flux > 0.0);
-    // Where transit runs, what is pushed out onto open sand goes as transit (end of evolve), see sandsim_lands.
-    let at = pCorner + vec2i(i32(giver) % sandsim_R, i32(giver) / sandsim_R);
-    if (wRoof[select(i, j, flux > 0.0)] > 900.0 && sandsim_onMap(sandsim_cellWorld(at))) { return 0.0; }
-    let way = select(-1.0, 1.0, flux > 0.0) * select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), t == 24u);
-    return flux * sandsim_ahead(giver, way);
+    let giver = select(j, i, pi > pj);
+    let receiver = select(i, j, pi > pj);
+    var pressure = abs(pi - pj);
+    if (wRoof[receiver] > 900.0) {
+      // Where transit runs, what is pushed out onto open sand goes as transit (end of evolve).
+      let at = pCorner + vec2i(i32(giver) % sandsim_R, i32(giver) / sandsim_R);
+      if (sandsim_onMap(sandsim_cellWorld(at))) { return 0.0; }
+      // Outside the transit map the squeeze itself has to find an outlet. A blind gap between
+      // lobes has nowhere to slide to. Elsewhere, sand heaped above the angle of repose presses
+      // back until it has slid away. The remaining pressure spreads towards other exits.
+      let to = pCorner + vec2i(i32(receiver) % sandsim_R, i32(receiver) / sandsim_R);
+      let a = sandsim_around(to);
+      if (a.low > 1.0e8) { return 0.0; }
+      let back = max(wHeight[b][receiver] - sandsim_spillHeight(a), 0.0);
+      pressure = max(pressure - back, 0.0);
+    }
+    let dir = select(-1.0, 1.0, pi > pj);
+    let way = dir * select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), t == 24u);
+    return dir * 0.235 * pressure * sandsim_ahead(giver, way);
   }
   let dn = hi - hj;
   let dt = 0.25 * (wHeight[b][i + t] + wHeight[b][j + t] - wHeight[b][i - t] - wHeight[b][j - t]);

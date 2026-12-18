@@ -204,3 +204,26 @@ On the GPU (RTX 5090), the rock of size 2.4 is laid down and tips onto its face:
 - **The apron beside the laid-down rock**, 22 cm at 31°, on the side it tips towards. This rock tips over as it is laid down, and what its tipping side pushes aside heaves up, as it should. A rock laid down on its face without tipping has not been measured. Whether it matters in play has not been judged yet.
 - **The 8 steep rays at the thrown boulder.** Neither the flank law nor the spline without covered cells removed them, so the cause is neither the heap above the flank nor the spline alone. They lie on the side the boulder ploughed towards (rays 2 to 11 of rock-wall.mjs, 83 to 86°, up to 21 cm). Next step: one run of `lab/sandsim/steps/rock-diag.mjs`, which reads the cells back along sections through the boulder and lists every steep step with the state of its cells.
 - **The fine relief below the rock loses 3 to 4 l** over 45 s. This is not explained yet.
+
+### A needle in open water
+
+A slit between the lobes of a sunken rock can leave one uncovered cell with all four neighbours in the
+print. On the distant grid the squeeze treated any uncovered cell as having zero pressure. Each neighbour
+could keep feeding the slit, even after the stone came to rest. No sand could slide back under the stone.
+Near the visitor, transit also deposited its entire load when there was no open neighbour. The resulting
+column was only 3.5 cm wide. Whether a vertex of the beach mesh hit it depended on the viewing distance.
+
+Both paths now require an outlet. Pressure under the rock spreads towards other edges, and transit in a
+blind gap goes back under the rock. At an open edge the height above the slope of repose supplies opposing
+pressure until the heap slides away. Both sides of a face use the same neighbourhood from the start of
+the step, even across a tile boundary.
+
+In the beach scene on high, seven 2.8 m `boulder_slab` rocks were thrown from y 2, z −16 at x −13 to 17
+in steps of 5 m, with velocity (0, 2, −5.5) m/s. After 2.6 s of play and another 6.5 s of bed evolution,
+the largest rise in the main grid fell from 6.256 m to 0.397 m. Around the rock thrown from x 12 the cut
+and fill each measured 258 litres after the change.
+
+`await lab.checks.gap()` in the sand lab presses two 13 × 13 footprints with an open centre into the bed.
+It checks the centre, depression and outer rim on both sides of the fine map boundary. With a stroke of
+18 cm the centre stayed level in both cases. After 1.5 s the prints were 17.86 cm deep nearby and
+15.85 cm far away.

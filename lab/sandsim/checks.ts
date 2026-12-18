@@ -3,7 +3,9 @@
  * Every check returns plain numbers: lengths in cm unless named otherwise, volumes in litres,
  * angles in degrees, times in seconds.
  */
+import { BoxGeometry, Matrix4 } from 'three/webgpu';
 import { DOMAIN } from '../../src/app/contracts.ts';
+import type { BodyPool } from '../../src/render/BodyPool.ts';
 import { DETAIL_TEXEL } from '../../src/sim/sand/DetailField.ts';
 import { bare, digVolume, pourVolume } from '../../src/sim/sand/law.ts';
 import type { Sand } from '../../src/sim/sand/SandNext.ts';
@@ -11,6 +13,7 @@ import type { Water } from '../../src/sim/Water.ts';
 
 export interface CheckLab {
   device: GPUDevice;
+  pool: BodyPool;
   sand: Sand;
   water: Water;
   advance(seconds: number, dt?: number): Promise<void>;
@@ -313,6 +316,54 @@ export function sandChecks(lab: CheckLab) {
       heldShare: round((during.total - before.total) / print, 3), afterShare: round((after.total - before.total) / print, 3),
       printDepth: round(-deepest * 100, 1), sunkDepth: round(2 * sink * a.y * 100, 1), rimHeight: round(rim * 100, 1),
     };
+  }
+
+  /**
+   * A slit between lobes of a sunken boulder can leave one open cell surrounded on all four sides
+   * by the print. Reproduce that footprint exactly, both on and off the fine map. Read the actual
+   * grid: a camera can miss even a metres-high column between two vertices of the distant mesh.
+   */
+  async function gap() {
+    const { pool } = lab;
+    const dx = DOMAIN / sand.size;
+    const slab = new BoxGeometry();
+    const shape = pool.addShape([slab], slab);
+    slab.dispose();
+    const sites = [-9, 9].map((x) => [cellOf(x, sand.size), cellOf(-28, sand.size)] as const);
+    const read = () => Promise.all(sites.map(([i, j]) => readRect(device, sand.height.read, i - 8, j - 8, 17, 17)));
+    const centre = 8 * 17 + 8;
+    await look(-9, -28);
+    const before = await read();
+    const sink = 0.18;
+    const blocks = sites.flatMap(([i, j], k) => {
+      const x = (i + 0.5) * dx - DOMAIN / 2, z = (j + 0.5) * dx - DOMAIN / 2;
+      const y = before[k][centre] + 0.5;
+      // A 13 by 13 square with the centre cell left out.
+      return [[-3.5, 0, 6, 13], [3.5, 0, 6, 13], [0, -3.5, 1, 6], [0, 3.5, 1, 6]].map(([u, v, w, d]) =>
+        pool.addBody(shape, new Matrix4().makeScale(w * dx, 1, d * dx).setPosition(x + u * dx, y, z + v * dx)));
+    });
+    try {
+      await lab.advance(1 / 60);
+      for (const b of blocks) b.matrix.elements[13] -= sink;
+      await lab.advance(1.5);
+      const after = await read();
+      return after.map((patch, k) => {
+        const change = patch.map((h, i) => h - before[k][i]);
+        const rise = change[centre];
+        const print = -change[centre + 3];
+        let rim = 0;
+        for (let v = -8; v <= 8; v++) for (let u = -8; u <= 8; u++) {
+          if (Math.max(Math.abs(u), Math.abs(v)) > 6) rim = Math.max(rim, change[centre + 17 * v + u]);
+        }
+        const where = k === 0 ? 'near' : 'far';
+        if (!(print > 0 && rim > 0 && Math.abs(rise) < dx)) {
+          throw new Error(`${where} gap: rise ${rise} m, print ${print} m, rim ${rim} m`);
+        }
+        return { where, rise: round(100 * rise, 2), print: round(100 * print, 2), rim: round(100 * rim, 2) };
+      });
+    } finally {
+      for (const b of blocks) pool.remove(b);
+    }
   }
 
   /** Holes dug and piles poured on dry, damp, saturated and submerged sand: their steepest walls after `wait` seconds. */
@@ -662,5 +713,5 @@ export function sandChecks(lab: CheckLab) {
     return { visible: visible.join(' '), main: main.join(' ') };
   }
 
-  return { tools, body, slopes, structures, hole, pit, washout, wetting, drift, find, look, profile, take: (box?: Box) => Surface.take(lab, box) };
+  return { tools, body, gap, slopes, structures, hole, pit, washout, wetting, drift, find, look, profile, take: (box?: Box) => Surface.take(lab, box) };
 }
