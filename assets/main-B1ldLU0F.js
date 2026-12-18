@@ -3138,7 +3138,11 @@ fn sand_ripplePhasor(map: texture_2d<f32>, samp: sampler, xz: vec2f, dir: vec2f,
   // Where two domains meet out of step their sum vanishes: a dislocation. Only
   // its core is flat, the crests around it keep their height.
   let core = smoothstep(0.0, 0.45, sqrt(m) / max(envelope, 1e-3));
-  return sand_Phasor(atan2(wave.y, wave.x), smoothstep(0.04, 0.90, envelope) * core, vec2f(wave.x * gx.y - wave.y * gx.x, wave.x * gz.y - wave.y * gz.x) / m);
+  // Between the lanes of wind ripples the map holds exactly zero: there is no phasor, and no ripple to
+  // draw. atan2(0, 0) has no value of its own either; fast math (Metal) answers NaN, which turned every
+  // such patch of dry sand black. The phase is not needed there, the amplitude is zero.
+  let phase = atan2(wave.y, select(wave.x, 1.0, dot(wave, wave) < 1e-12));
+  return sand_Phasor(phase, smoothstep(0.04, 0.90, envelope) * core, vec2f(wave.x * gx.y - wave.y * gx.x, wave.x * gz.y - wave.y * gz.x) / m);
 }
 
 // Profile: (height -0.5..0.5, d height / d phase). Phase grows downwind. Wind
