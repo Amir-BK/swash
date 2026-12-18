@@ -39,6 +39,7 @@ const SKY_SLOT_CIRRUS_DIRECTION = 20;  // xyz towards the main light of the clou
 const SKY_SLOT_STARS = 21;             // brightness factor, time in seconds
 const SKY_SLOT_CUMULUS_LIGHT = 22;     // rgb illuminance of the main light at the cumulus, cover 0..1
 const SKY_SLOT_CUMULUS = 23;           // drift of the large pattern xy and of the small one zw, in tiles
+const SKY_SLOT_FORMATIONS = 24;        // x above 0 once the panorama of cloud formations is drawn
 
 // Fair-weather cumulus: flat bases, rounded tops, kilometres of air between them and the eye. Heights in km.
 const SKY_CUMULUS_BASE = 0.9;
@@ -421,7 +422,35 @@ fn sky_cumulus(data: texture_2d<f32>, cirrus: texture_2d<f32>, cirrusSmp: sample
   return vec4f(glow * air, mix(1.0, through, fade));
 }
 
-// Everything behind the scene except the solar disc: sky, stars, moon, cirrus and cumulus.
+// ------------------------------------------------------------------------------------ formations
+
+// Volumetric cloud formations around the visitor, drawn by Cloud Lab into a panorama (render/sky/formations.ts):
+// u is the bearing, v the square root of the elevation over 90 degrees, rows from the horizon up. A texel holds
+// what the formation returns of a unit of main light (r) and of a unit of sky and ground light (g), both as square
+// roots over the ranges 6 and 1.5, its distance over 128 km times its opacity (b), and its opacity (a). The light
+// itself is the sky's own, so the clouds follow the hour, and the sea air in front of them veils the far ones.
+// rgb is light added in front of everything else in the sky, a the share of that still seen through.
+// `smp` repeats (the bearing wraps) and filters linearly.
+fn sky_formations(data: texture_2d<f32>, formations: texture_2d<f32>, smp: sampler, dir: vec3f) -> vec4f {
+  if (dir.y <= 0.0 || textureLoad(data, vec2i(SKY_SLOT_FORMATIONS, 0), 0).x <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let size = vec2f(textureDimensions(formations));
+  let v = clamp(sqrt(asin(min(dir.y, 1.0)) / (0.5 * SKY_PI)), 0.5 / size.y, 1.0 - 0.5 / size.y);
+  let u = atan2(dir.x, dir.z) / (2.0 * SKY_PI) + 0.5;
+  let s = textureSampleLevel(formations, smp, vec2f(u, v), 0.0);
+  if (s.a < 0.002) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let e = s.rg * s.rg * vec2f(6.0, 1.5);
+  let low = textureLoad(data, vec2i(SKY_SLOT_CUMULUS_LIGHT, 0), 0).rgb;
+  let high = textureLoad(data, vec2i(SKY_SLOT_CIRRUS_LIGHT, 0), 0).rgb;
+  let ambient = textureLoad(data, vec2i(SKY_SLOT_CIRRUS_AMBIENT, 0), 0).rgb;
+  // Kilometres to the cloud. The air thins with height (scale 2 km), so a ray that climbs crosses less of it.
+  let far = s.b * 128.0 / max(s.a, 0.004);
+  let rise = max(far * dir.y, 0.02) / 2.0;
+  let through = exp(-textureLoad(data, vec2i(SKY_SLOT_EXTINCTION, 0), 0).rgb * far * 1000.0 * (1.0 - exp(-rise)) / rise);
+  let glow = (mix(low, high, 0.35) * e.x * 0.36 + ambient * e.y * 1.5) * through;
+  return vec4f(glow, 1.0 - s.a * dot(through, vec3f(0.2126, 0.7152, 0.0722)));
+}
+
+// Everything behind the scene except the solar disc and the formations: sky, stars, moon, cirrus and cumulus.
 fn sky_background(view: texture_2d<f32>, cirrus: texture_2d<f32>, data: texture_2d<f32>, smp: sampler, cirrusSmp: sampler, dir: vec3f, pixelAngle: f32) -> vec3f {
   let moon = sky_moon_disc(data, dir, pixelAngle);
   let cloud = sky_cirrus(data, cirrus, cirrusSmp, dir, pixelAngle);

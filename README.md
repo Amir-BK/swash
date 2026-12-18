@@ -6,6 +6,17 @@ A beach in real time in the browser. Ocean, surf and sand are simulated on the G
 
 *Swash* is the thin sheet of water that runs up the beach after a wave has broken, and back down again.
 
+
+## This fork: Lonely Island
+
+A local fork of [Swash](https://github.com/Zicore/swash) with volumetric cloud formations from [Cloud Lab](https://github.com/lovisdotio/cloud-lab) in the sky: towers, heaps and cirrus that take their light from Swash's own atmosphere, fade into its haze, drift with its cloud wind and show in the sea's reflections. Swash's own cirrus and cumulus are untouched and draw behind them.
+
+- Code: `src/render/sky/formations.ts` (what stands where, and the drawing loop), `sky_formations` in `src/shaders/sky.wgsl`, the engine in `public/cloudlab`.
+- URL: `formations=off` for Swash's own sky, `formations=single&cloud=cumulonimbus&seed=4&az=20&dist=40&lift=1` for one formation; more in `formations.ts`.
+- Console: `swash.app.view.formations` has `status`, `layout` and `rearrange()`.
+- On this machine node runs only in the dev container: `.\Dev-Container.ps1 npx vite build --configLoader native` builds into `dist/` (the loader option because the container's `node_modules` is read-only), `.\Dev-Container.ps1 npm run check` type checks, and `python tools/serve-dist.py` serves the build at http://127.0.0.1:5180/.
+- Not updated: the sky lab (`lab/sky`) still draws Swash's sky without formations.
+
 ## Getting started
 
 Requirements:

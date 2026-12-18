@@ -21,6 +21,7 @@ import { Surfaces, type SurfaceTextures } from './materials/surfaces.ts';
 import { Patches } from './Patches.ts';
 import { Post } from './post/Post.ts';
 import { SandMaps } from './sand/SandMaps.ts';
+import { Formations } from './sky/formations.ts';
 import { Sky } from './sky/sky.ts';
 import { SkyOcclusion } from './SkyOcclusion.ts';
 import { Solids } from './Solids.ts';
@@ -73,6 +74,8 @@ export class View {
   readonly occlusion: SkyOcclusion;
   readonly post: Post;
   readonly sky: Sky;
+  /** Cloud Lab's volumetric clouds around the place. */
+  readonly formations: Formations;
   readonly surfaces: Surfaces;
   /** The ground beyond the square baked at load, and the tops of the plants on it (world/flora writes them). */
   readonly farMap: FarMap;
@@ -185,6 +188,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     this.occlusion = new SkyOcclusion(device, quality.water >= 1024 ? 1024 : 512, world.solids.texture);
 
     this.sky = new Sky(device, { reflectionSize: quality.water >= 1536 ? 512 : 256 });
+    this.formations = new Formations(device, this.sky);
 
     const maps = new SandMaps(device, { size: quality.sand >= 2048 ? 2048 : 1024 });
     const foam = createFoamTextures(device, { size: quality.water >= 1536 ? 2048 : 1024 });
@@ -201,7 +205,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     const textures: SurfaceTextures = {
       surface, slope: wrapTexture(world.water.slope), flow: wrapTexture(world.water.flow), foam: pair(world.water.foam), drift: pair(world.water.drift), damp: pair(world.water.damp),
       sandHeight: pair(world.sand.height), sandState: pair(world.sand.state), caustics: wrapTexture(this.caustics.texture), shadow: shadowMap, occlusion: wrapTexture(this.occlusion.texture),
-      skyView: wrapTexture(this.sky.view), skyMap: wrapTexture(this.sky.reflection), skyData: wrapTexture(this.sky.parameters, { filter: 'nearest' }), cirrus: wrapTexture(this.sky.cirrus, { wrap: 'repeat' }),
+      skyView: wrapTexture(this.sky.view), skyMap: wrapTexture(this.sky.reflection), skyData: wrapTexture(this.sky.parameters, { filter: 'nearest' }), cirrus: wrapTexture(this.sky.cirrus, { wrap: 'repeat' }), formations: wrapTexture(this.sky.formations, { wrap: 'repeat' }),
       sandMaps: {
         grainColor: grain(maps.grainColor), grainShape: grain(maps.grainShape), detailColor: grain(maps.detailColor), detailShape: grain(maps.detailShape),
         noiseMap: grain(maps.noise), rippleMap: grain(maps.ripple),
@@ -363,6 +367,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
 
     this.relight();
     const pre = device.createCommandEncoder({ label: 'view.pre' });
+    this.formations.frame();
     this.sky.encode(pre, profiler);
     const forward = camera.getWorldDirection(new Vector3());
     world.waves.encode(pre, world.time, profiler);

@@ -25,6 +25,10 @@ Built by `tools/assets/flora.mjs`.
 - Palms, tamanu, sea hibiscus, sea grape, screw pine and beach morning glory are grown, with their leaf and bark maps, by [TreeGen Studio](https://github.com/samg-coder/ProcThreeTree) (MIT, Copyright (c) 2026 SamG-Coder and contributors).
 - The fern is the Poly Haven scan [fern_02](https://polyhaven.com/a/fern_02) (CC0).
 
+## Clouds (`public/cloudlab`)
+
+The cloud formations are drawn by [Cloud Lab](https://github.com/lovisdotio/cloud-lab) (MIT, Copyright (c) 2026 Lovis Odin, licence in `public/cloudlab/LICENSE`), a volumetric cloud renderer in WebGL 2. The copy in `public/cloudlab/engine` is changed: it can cut a formation's light off at the Earth's shadow, and it has a panorama mode that draws formations all around the eye as light responses instead of colours (`pano` in `trace.glsl`, the `probe` light in `library.mjs`, `panoBegin` to `panoRead` in `index.mjs`), which `src/render/sky/formations.ts` uses. Its `noise.mjs`, which builds `cells.dat`, is left out.
+
 ## Libraries
 
 Runtime:

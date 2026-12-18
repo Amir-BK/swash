@@ -92,9 +92,9 @@ export interface SkyAmbient {
 /** Slots of the data texture, see SKY_SLOT_* in sky.wgsl. */
 const SLOT = {
   sunDirection: 0, sunIlluminance: 1, moonDirection: 2, moonIlluminance: 3, spaceSun: 4, spaceMoon: 5, irradiance: 6, extinction: 15,
-  ground: 16, cirrus: 17, cirrusLight: 18, cirrusAmbient: 19, cirrusDirection: 20, stars: 21, cumulusLight: 22, cumulus: 23,
+  ground: 16, cirrus: 17, cirrusLight: 18, cirrusAmbient: 19, cirrusDirection: 20, stars: 21, cumulusLight: 22, cumulus: 23, formations: 24,
 } as const;
-const SLOTS = 24;
+const SLOTS = 25;
 /** Kilometres per repeat and height of the middle of the layer, see SKY_CUMULUS_* in sky.wgsl. */
 const CUMULUS_TILES = [26, 9.5];
 const CUMULUS_HEIGHT = 1.4;
@@ -136,6 +136,8 @@ export class Sky {
    */
   readonly key: SkyLight = { direction: [0, 1, 0], illuminance: [0, 0, 0] };
   readonly ambient: SkyAmbient;
+  /** Towards the light that the clouds are lit by: the sun until it is some three degrees down, then the moon. */
+  cloudLight: Vec3Tuple = [0, 1, 0];
   /** Light lost per metre of sea air, for haze over distance: radiance * exp(-extinction * metres) + horizon * (1 - ...). */
   extinction: Vec3Tuple = [0, 0, 0];
 
@@ -176,6 +178,8 @@ export class Sky {
   get parameters(): GPUTexture { return this.tables.data; }
   /** Tiling cloud pattern, rgba8unorm 1024 x 1024 with mips. */
   get cirrus(): GPUTexture { return this.tables.cirrus; }
+  /** Panorama of cloud formations, rgba8unorm 8192 x 2048; see sky_formations in sky.wgsl and formations.ts. */
+  get formations(): GPUTexture { return this.tables.formations; }
   /** Linear, clamped. For view and reflection. */
   get sampler(): GPUSampler { return this.tables.sampler; }
   /** Linear, repeating. For cirrus. */
@@ -252,6 +256,13 @@ export class Sky {
     tables.encodeReflection(encoder, sharp, now, profiler);
     this.atOnce = false;
     return true;
+  }
+
+  /** A new panorama is in `formations`: the shaders may read it, and the reflection map takes it up. */
+  formationsChanged(): void {
+    this.slot(SLOT.formations, [1, 0, 0]);
+    this.applyTime();
+    this.sharpPending = true;
   }
 
   /** Whether any cloud drifts across the sky. */
@@ -349,7 +360,8 @@ export class Sky {
     const bySun = luminance(sunAbove) >= luminance(moonAbove);
     this.slot(SLOT.cirrusLight, bySun ? sunAbove : moonAbove, p.clouds);
     this.slot(SLOT.cirrusAmbient, sky.map((v, q) => (0.5 * v) / Math.PI + 0.3 * ground[q]));
-    this.slot(SLOT.cirrusDirection, bySun ? sun.direction : moon.direction);
+    this.cloudLight = bySun ? sun.direction : moon.direction;
+    this.slot(SLOT.cirrusDirection, this.cloudLight);
     // The low cumulus by the same light, as it reaches down to them: redder at sunset.
     const lowSun = toRgb(rows, model.lightAtHeight(CUMULUS_HEIGHT, p.sunElevation));
     const lowMoon = this.moonOn ? toRgb(moonRows, model.lightAtHeight(CUMULUS_HEIGHT, p.moonElevation)) : ([0, 0, 0] as Vec3Tuple);

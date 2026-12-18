@@ -16,6 +16,8 @@ const SCATTER_SIZE = [128, 128] as const;
 const VIEW_SIZE = [1024, 256] as const;
 export const DATA_WIDTH = 256;
 const CIRRUS_SIZE = 1024;
+/** Panorama of cloud formations: bearing by elevation, see sky_formations in sky.wgsl. */
+export const FORMATIONS_SIZE = [8192, 2048] as const;
 /** Elevation nodes of the bounce integral below and above the horizon. */
 const NODES = { down: 4, up: 8 };
 
@@ -71,6 +73,8 @@ export class SkyTables {
   /** Parameters and transmittance, written by the CPU. */
   readonly data: GPUTexture;
   readonly cirrus: GPUTexture;
+  /** Written from outside, by render/sky/formations.ts. */
+  readonly formations: GPUTexture;
   readonly sampler: GPUSampler;
   readonly cirrusSampler: GPUSampler;
   readonly reflectionLevels: number;
@@ -128,6 +132,8 @@ export class SkyTables {
     this.reflection = texture('reflection', [reflectionSize, reflectionSize], 'rgba16float', this.reflectionLevels);
     this.chain = texture('chain', [reflectionSize / 2, reflectionSize / 2], 'rgba16float', this.reflectionLevels);
     this.cirrus = texture('cirrus', [CIRRUS_SIZE, CIRRUS_SIZE], 'rgba8unorm', Math.log2(CIRRUS_SIZE) - 1);
+    // A canvas is copied into it, which needs a render target; the largest side a WebGPU device has to offer is 8192.
+    this.formations = makeTexture(device, { label: 'sky.formations', width: FORMATIONS_SIZE[0], height: FORMATIONS_SIZE[1], format: 'rgba8unorm', renderable: true, storage: false });
     this.data = device.createTexture({ label: 'sky.data', size: [DATA_WIDTH, 2], format: 'rgba32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
 
     this.sampler = device.createSampler({ label: 'sky.clamp', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
@@ -165,7 +171,7 @@ export class SkyTables {
       gMoonSmooth: this.moonLayers.smooth, gMoonMarine: this.moonLayers.marine, gMoonFine: this.moonLayers.fine,
     });
     this.mirrorGroup = this.mirrorKernel.group({
-      gView: this.view, gSmp: this.sampler, gData: this.data, gCirrus: this.cirrus, gCirrusSmp: this.cirrusSampler, outReflection: level(this.reflection, 0),
+      gView: this.view, gSmp: this.sampler, gData: this.data, gCirrus: this.cirrus, gCirrusSmp: this.cirrusSampler, gFormations: this.formations, outReflection: level(this.reflection, 0),
     });
     this.patternGroup = this.patternKernel.group({ outPattern: level(this.cirrus, 0) });
 
@@ -249,7 +255,7 @@ export class SkyTables {
 
   destroy(): void {
     const { sunLayers: s, moonLayers: m } = this;
-    for (const t of [this.view, this.reflection, this.data, this.cirrus, this.columns, this.bounce, this.chain, s.smooth, s.marine, s.fine, m.smooth, m.marine, m.fine]) t.destroy();
+    for (const t of [this.view, this.reflection, this.data, this.cirrus, this.formations, this.columns, this.bounce, this.chain, s.smooth, s.marine, s.fine, m.smooth, m.marine, m.fine]) t.destroy();
     for (const b of [this.air.buffer, this.sun.buffer, this.moon.buffer, this.glow, ...this.filterSteps.map((s) => s.settings)]) b.destroy();
   }
 }

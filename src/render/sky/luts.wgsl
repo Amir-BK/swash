@@ -266,6 +266,7 @@ fn view_main(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(3) var gData: texture_2d<f32>;
 @group(0) @binding(4) var gCirrusSmp: sampler;
 @group(0) @binding(5) var outReflection: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var gFormations: texture_2d<f32>;
 
 // Mip 0: what a perfect mirror sees.
 @compute @workgroup_size(8, 8)
@@ -291,6 +292,8 @@ fn mirror_main(@builtin(global_invocation_id) id: vec3u) {
       let low = sky_cumulus(gData, gCirrus, gCirrusSmp, dir, 4.0 / size.x);
       radiance = radiance * mix(1.0, low.a, 0.85) + low.rgb;
     }
+    let formed = sky_formations(gData, gFormations, gCirrusSmp, dir);
+    radiance = radiance * formed.a + formed.rgb;
   }
   textureStore(outReflection, id.xy, vec4f(radiance, 1.0));
 }

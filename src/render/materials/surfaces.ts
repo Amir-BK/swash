@@ -33,7 +33,7 @@ export interface SurfaceTextures {
   /** Wind waves: displacement and slope arrays, see src/ocean/WindWaves.ts. */
   oceanMove: Texture; oceanSlope: Texture;
   /** Sky radiance, its blurred map for reflections, parameters and cloud pattern, see src/render/sky/. */
-  skyView: Texture; skyMap: Texture; skyData: Texture; cirrus: Texture;
+  skyView: Texture; skyMap: Texture; skyData: Texture; cirrus: Texture; formations: Texture;
   /** Look of the sand from grains to ripples, see src/render/sand/. */
   sandMaps: { grainColor: Texture; grainShape: Texture; detailColor: Texture; detailShape: Texture; noiseMap: Texture; rippleMap: Texture };
   /** Look of the foam from lace to single bubbles, see src/render/foam/. */
@@ -170,14 +170,16 @@ export class Surfaces {
     m.depthWrite = false;
     const { t } = this;
     const cirrus = this.tex(t.cirrus);
-    const out = shader(`fn sky_fragment(view: texture_2d<f32>, cirrus: texture_2d<f32>, data: texture_2d<f32>, smp: sampler, cirrusSmp: sampler, pixel: vec4<f32>) -> mat4x4<f32> {
+    const out = shader(`fn sky_fragment(view: texture_2d<f32>, cirrus: texture_2d<f32>, data: texture_2d<f32>, smp: sampler, cirrusSmp: sampler, formations: texture_2d<f32>, pixel: vec4<f32>) -> mat4x4<f32> {
   // Drawn with the opaque pass, over the band around the picture as well.
   let far = world_position(frame_invViewProj(), (pixel.xy - frame_guard().xy) / frame_view().xy, 1e-6);
   let d = normalize(far - frame_eye().xyz);
   let angle = 2.0 * frame_view().z / frame_view().y;
-  let c = sky_background(view, cirrus, data, smp, cirrusSmp, d, angle) + sky_sun(cirrus, data, cirrusSmp, d, angle);
+  // Cloud formations stand in front of the rest of the sky and of the sun.
+  let formed = sky_formations(data, formations, cirrusSmp, d);
+  let c = (sky_background(view, cirrus, data, smp, cirrusSmp, d, angle) + sky_sun(cirrus, data, cirrusSmp, d, angle)) * formed.a + formed.rgb;
   return mat4x4f(vec4f(c, 0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
-}`, this.base)({ frame: this.frame, view: this.tex(t.skyView), cirrus, data: this.tex(t.skyData), smp: this.smp, cirrusSmp: sampler(cirrus), pixel: fragCoord }) as Matrix;
+}`, this.base)({ frame: this.frame, view: this.tex(t.skyView), cirrus, data: this.tex(t.skyData), smp: this.smp, cirrusSmp: sampler(cirrus), formations: this.tex(t.formations), pixel: fragCoord }) as Matrix;
     m.fragmentNode = outputStruct(out.element(0), out.element(1)) as never;
     const mesh = new Mesh(fullscreenTriangle(), m);
     mesh.frustumCulled = false;
