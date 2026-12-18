@@ -11453,10 +11453,13 @@ fn sandsim_band(above: f32) -> f32 {
 // Moisture of the sand that a cut lays bare \`dug\` metres below the undisturbed surface: below a dry
 // skin, which is thicker high on the beach, the retention curve. above: height of the cut over the
 // ground water, above0: of the undisturbed surface. Dug 8 cm deep, 0.80 / 0.47 / 0.10 where the
-// surface lay 0.25 / 0.5 / 0.9 m above the ground water.
+// surface lay 0.25 / 0.5 / 0.9 m above the ground water. The capillary fringe just above the ground
+// water is nearly saturated too, but its water hangs in the pores under suction and holds the grains
+// together: it counts as damp (0.8). Below the ground water the pores are full under pressure, water
+// seeps out of the cut and the sand is soaked (1), as a hole that reaches the ground water shows.
 fn sandsim_bare(above: f32, above0: f32, dug: f32) -> f32 {
   let skin = 0.01 + 0.07 * smoothstep(0.3, 1.2, above0);
-  return min(sandsim_retained(above), 0.8) * smoothstep(skin, skin + 0.03, dug);
+  return max(min(sandsim_retained(above), 0.8), smoothstep(0.0, -0.05, above)) * smoothstep(skin, skin + 0.03, dug);
 }
 
 // Wet sand far above the ground water, 0..1: there water only soaks downward, and the downward
@@ -12253,9 +12256,11 @@ fn refine(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) 
 // O.item[3k + 2] 1 = first frame of a stroke, seed, mirror (-1 left foot, 1 right foot), unused
 //
 // dig:   [start xz, end xz] [radius, volume in m³ this step, 0, reach] [first, seed, unused]. The spade cuts
-//        the ground down to a bowl (sandsim_bowl) around the stroke, so deep that exactly \`volume\` comes out;
-//        \`touch\` finds the level of its bottom (feel.w, sandsim_digLevel in grid.wgsl). Its walls stand at
-//        DIG_SLOPE, so a hole that gets deeper also gets wider, as a real one does. What it takes is gone.
+//        the ground down to a bowl (sandsim_bowl) around the stroke, so deep that \`volume\` comes out; \`touch\`
+//        finds the level of its bottom (feel.w, sandsim_digLevel in grid.wgsl). Its walls stand as steep as
+//        the sand they lay bare can stand (feel.z above the ground water, whose level is feel.y), so a hole
+//        that gets deeper also gets wider, as a real one does. The spade takes only sand within its reach:
+//        where the bowl would leave a wall standing at the edge of its reach, it takes less. What it takes is gone.
 // pour:  [start xz, end xz] [radius, volume in m³ this step, 1, reach] [first, seed, unused]. The sand runs down
 //        until it rests: the ground fills up to a heap (sandsim_pile) whose flanks stand at the angle of repose
 //        and whose top is round over the width of the stream; \`touch\` finds the level of its top so that exactly
@@ -12302,18 +12307,32 @@ fn sandsim_segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 }
 
 // The bowl a spade leaves, as height above its bottom at distance d from the stroke, for a spade of
-// radius r: a floor of about 0.55 r, slightly dished, then walls at DIG_SLOPE (63°) with a rounded foot.
-// The outline wobbles a little with the angle (\`wobble\`, about 1), so a hole is not a turned cone.
-// Written out where it is used in loops (sandsim_digLevel), see the note at sandsim_opDelta.
+// radius r: a floor of about 0.55 r, slightly dished, then walls with a rounded foot. The outline wobbles a
+// little with the angle (\`wobble\`, about 1), so a hole is not a turned cone.
+// The walls stand as steep as the sand that they lay bare can stand, sandsim_strength in common.wgsl, at most
+// DIG_SLOPE (63 degrees): \`slope\` is that of the damp sand above the ground water, where capillary bridges
+// hold it together. Below the ground water the sand is saturated, the water seeps out of the cut and it
+// runs at half the angle of repose (DIG_SOAKED, 17 degrees): a spade digs no shaft into it, the walls flow
+// in as fast as it digs. sunk: how far the bottom lies below the ground water, m.
+// sandsim_bowlRise is written out where it is used in loops (sandsim_digLevel), see the note at sandsim_opDelta.
 const sandsim_DIG_SLOPE = 2.0;
+const sandsim_DIG_SOAKED = 0.3;
 const sandsim_DIG_FLOOR = 0.55;
 const sandsim_DIG_FOOT = 0.25;
-fn sandsim_bowl(d: f32, r: f32, wobble: f32) -> f32 {
+fn sandsim_bowlRun(d: f32, r: f32, wobble: f32) -> f32 {
   let x = d * wobble - sandsim_DIG_FLOOR * r;
   let e = sandsim_DIG_FOOT * r;
-  let soft = 0.5 * (x + sqrt(x * x + e * e));
   let base = 0.5 * (-sandsim_DIG_FLOOR * r + sqrt(sandsim_DIG_FLOOR * sandsim_DIG_FLOOR * r * r + e * e));
-  return sandsim_DIG_SLOPE * (soft - base) + 0.12 * d * d / r;
+  return 0.5 * (x + sqrt(x * x + e * e)) - base;
+}
+// Height of the wall above the bottom after a run \`run\` beyond the floor: soaked up to the ground water, damp above it.
+fn sandsim_bowlRise(run: f32, slope: f32, sunk: f32) -> f32 {
+  let wet = min(sandsim_DIG_SOAKED, slope);
+  return select(slope * run, max(wet * run, sunk + slope * (run - sunk / wet)), sunk > 0.0);
+}
+fn sandsim_bowl(d: f32, r: f32, wobble: f32, slope: f32, sunk: f32) -> f32 {
+  let dish = min(d, r);
+  return sandsim_bowlRise(sandsim_bowlRun(d, r, wobble), slope, sunk) + 0.12 * dish * dish / r;
 }
 fn sandsim_digWobble(q: vec2f, seed: f32) -> f32 {
   let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
@@ -12401,7 +12420,8 @@ fn sandsim_mound(d: vec2f, heading: vec2f, seed: f32, stretch: f32) -> f32 {
 }
 
 // Height change by operation k at p in metres. feel: what the tool meets at its
-// centre, see \`feel\` in grid.wgsl: moisture, looseness, gain, toes (a lump: the level of its top).
+// centre, see \`feel\` in grid.wgsl: moisture, looseness, gain, toes (a lump: the level of its top; a spade:
+// moisture, ground water level, slope of the walls, level of the bottom).
 // h: the height of the ground at p before the tools of this step.
 // Call it through sandsim_opCell. Called straight from a loop over the operations,
 // Chrome's D3D12 shader path (December 2026) returned 0 for every kind, so the fine
@@ -12435,9 +12455,10 @@ fn sandsim_opDelta(k: u32, p: vec2f, feel: vec4f, h: f32) -> f32 {
     change = sandsim_dent(r1, sandsim_BESIDE) - sandsim_dent(r0, sandsim_BESIDE) + c.x * sandsim_dent(r0, sandsim_AROUND);
   } else if (kind == sandsim_DIG) {
     // Down to the bowl whose bottom touch found (feel.w), within reach; nothing where the ground lies lower.
+    // feel.z: the slope of its damp walls, feel.y: the ground water level.
     let d = sandsim_segment(p, a.xy, a.zw);
     if (d > b.w) { return 0.0; }
-    let bowl = sandsim_bowl(d, b.x, sandsim_digWobble(p - 0.5 * (a.xy + a.zw), c.y));
+    let bowl = sandsim_bowl(d, b.x, sandsim_digWobble(p - 0.5 * (a.xy + a.zw), c.y), feel.z, feel.y - feel.w);
     return -max(h - (feel.w + bowl), 0.0);
   } else if (kind == sandsim_POUR) {
     // Up to the heap whose top touch found (feel.w), within reach; nothing where the ground lies higher.
@@ -12758,8 +12779,20 @@ fn touch(@builtin(global_invocation_id) id: vec3u) {
   let firm = 1.0 - 0.5 * sandsim_pack(s.w) * sandsim_bond(s.x);
   var gain = 1.0;
   var toes = 1.0;
-  // The spade takes exactly its volume, down to the bowl found here; poured sand fills up to the heap found here.
-  if (kind == sandsim_DIG) { toes = sandsim_digLevel(k); }
+  var second = s.w;
+  // The spade takes its volume, down to the bowl found here; poured sand fills up to the heap found here.
+  if (kind == sandsim_DIG) {
+    // Its walls stand as steep as the sand they lay bare: above the ground water the damp sand below the dry
+    // skin, as grown sand that the spade only scrapes (sandsim_mark), its wall as high as the hole is deep
+    // (Culmann, sandsim_strength); below it saturated sand (sandsim_bowl). Water standing in the hole does
+    // not soak the walls above it.
+    let table = textureSampleLevel(groundTex, smp, uv, 0.0).x;
+    let damp = max(min(s.x, 0.8), sandsim_bareAt(uv, max(h - 0.05, table + 0.05)));
+    let scraped = select(max(s.w, 0.15), s.w, s.w < 0.0);
+    gain = min(sandsim_DIG_SLOPE, sandsim_strength(damp, scraped, max(dug, 0.0), 0.0, sandsim_perched(h - table)).crit);
+    second = table;
+    toes = sandsim_digLevel(k, gain, table);
+  }
   if (kind == sandsim_PRESS || kind == sandsim_GROOVE) { gain = (1.0 - 0.3 * soaked + 0.25 * max(dry, loose)) * firm; }
   if (kind == sandsim_FOOT) {
     // Dry sand gives way and buries the toes, saturated sand only dents.
@@ -12773,7 +12806,7 @@ fn touch(@builtin(global_invocation_id) id: vec3u) {
   if (kind == sandsim_RILL) { moisture = 1.0; }
   if (kind == sandsim_LUMP && O.item[3u * k + 1u].y > 0.0) { toes = sandsim_lumpLevel(k); }
   if (kind == sandsim_POUR) { toes = sandsim_pourLevel(k, sandsim_pourSlope(moisture)); }
-  feelOut[k] = vec4f(moisture, s.w, gain, toes);
+  feelOut[k] = vec4f(moisture, second, gain, toes);
 }
 
 // Level of the top of lump k: the cap (see shapes.wgsl) filled up to it holds exactly the lump's volume
@@ -12817,12 +12850,21 @@ fn sandsim_lumpLevel(k: u32) -> f32 {
 }
 
 // Level of the bottom of the bowl that dig k cuts down to (sandsim_bowl in shapes.wgsl): the ground above
-// it holds exactly the volume of this step. Bisection over 32 x 32 cells of the main grid around the
-// stroke, taken at their centres as evolve cuts them (interpolated samples see sand in the corner between
-// the floor and the steep wall of a hole that the cells do not have, and took ever less the deeper it got).
-// Three times: first every few cells over all the reach, then every cell, or every second, over the hole
-// as it is. Written out, without calls in the loops.
-fn sandsim_digLevel(k: u32) -> f32 {
+// it holds the volume of this step. Bisection over 32 x 32 cells of the main grid around the stroke, taken
+// at their centres as evolve cuts them (interpolated samples see sand in the corner between the floor and
+// the steep wall of a hole that the cells do not have, and took ever less the deeper it got). Three times:
+// first every few cells over all the reach, then every cell, or every second, over the hole as it is.
+// slope: of the damp walls, table: the ground water level (the bowl is flatter below it).
+//
+// The spade only takes what lies within its reach. A bowl whose bottom lay so deep that its walls had not
+// come up to the ground by the edge of the reach would cut a wall there as high as the difference, upright,
+// deeper with every step and faster than any sand slides: a shaft. Real walls cave in as fast as one digs
+// below what they can hold, so the spade comes up with the sand that slid in rather than with more of the
+// floor. The bottom therefore lies no deeper than where the bowl meets the ground along the edge of its reach,
+// on the mean over the ring there. To go deeper the hole has to get wider, as at a real beach, and below
+// the ground water hardly at all (DIG_SOAKED).
+// Written out, without calls in the loops.
+fn sandsim_digLevel(k: u32, slope: f32, table: f32) -> f32 {
   let a = O.item[3u * k];
   let b = O.item[3u * k + 1u];
   let seed = O.item[3u * k + 2u].y;
@@ -12833,6 +12875,7 @@ fn sandsim_digLevel(k: u32) -> f32 {
   let long = max(dot(way, way), 1e-8);
   let e = sandsim_DIG_FOOT * r;
   let base = 0.5 * (-sandsim_DIG_FLOOR * r + sqrt(sandsim_DIG_FLOOR * sandsim_DIG_FLOOR * r * r + e * e));
+  let wet = min(sandsim_DIG_SOAKED, slope);
   let size = i32(P.size);
   let centre = vec2i(floor((mid / P.domain + 0.5) * P.size));
   var level = textureLoad(heightIn, clamp(centre, vec2i(0), vec2i(size - 1)), 0).x;
@@ -12840,11 +12883,18 @@ fn sandsim_digLevel(k: u32) -> f32 {
   // Half the side of the square in cells, and the least the hole needs.
   var half = i32(ceil((b.w + 0.5 * sqrt(long)) / P.dx));
   let least = i32(ceil((1.2 * r + 0.5 * sqrt(long)) / P.dx));
+  // Ground less the dish of the floor, -1e3 beyond reach, and the run of the wall beyond the floor.
   var top: array<f32, 1024>;
+  var run: array<f32, 1024>;
+  var deepest = -1e9;
   for (var sweep = 0; sweep < 3; sweep++) {
     let stride = max(1, (half + 14) / 15);
     let cell = f32(stride * stride) * P.dx * P.dx;
     var high = -1e9;
+    // The ring along the edge of the reach, in the first sweep, which covers all of it.
+    let rim = b.w - 1.5 * f32(stride) * P.dx;
+    var ringHigh = -1e9;
+    var ring = 0;
     for (var i = 0; i < 1024; i++) {
       let c = centre + (vec2i(i % 32, i / 32) - 16) * stride;
       let p = ((vec2f(c) + 0.5) / P.size - 0.5) * P.domain;
@@ -12853,26 +12903,64 @@ fn sandsim_digLevel(k: u32) -> f32 {
       let q = p - mid;
       let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
       let x = d * (1.0 + 0.05 * sin(3.0 * turn + seed) + 0.03 * sin(7.0 * turn + 2.3 * seed)) - sandsim_DIG_FLOOR * r;
-      let bowl = sandsim_DIG_SLOPE * (0.5 * (x + sqrt(x * x + e * e)) - base) + 0.12 * d * d / r;
+      let dish = min(d, r);
       let g = textureLoad(heightIn, clamp(c, vec2i(0), vec2i(size - 1)), 0).x;
       // Beyond reach nothing is cut.
-      top[i] = select(-1e3, g - bowl, d <= b.w);
+      top[i] = select(-1e3, g - 0.12 * dish * dish / r, d <= b.w);
+      run[i] = select(-1.0, 0.5 * (x + sqrt(x * x + e * e)) - base, d > rim && d <= b.w);
       high = max(high, top[i]);
+      if (sweep == 0 && run[i] >= 0.0) { ringHigh = max(ringHigh, top[i]); ring++; }
     }
     if (high < -1e2) { return level + 1.0; }
+    if (sweep == 0 && ring > 0) {
+      // Where the bowl meets the ground along the edge of its reach, on the mean: the bottom may lie no deeper.
+      var lo = ringHigh - 10.0;
+      var hi = ringHigh;
+      for (var n = 0; n < 24; n++) {
+        let l = 0.5 * (lo + hi);
+        let sunk = table - l;
+        var over = 0.0;
+        for (var i = 0; i < 1024; i++) {
+          if (run[i] < 0.0) { continue; }
+          let u = run[i];
+          let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+          over += top[i] - l - rise;
+        }
+        if (over > 0.0) { lo = l; } else { hi = l; }
+      }
+      deepest = 0.5 * (lo + hi);
+    }
+    for (var i = 0; i < 1024; i++) {
+      let c = centre + (vec2i(i % 32, i / 32) - 16) * stride;
+      let p = ((vec2f(c) + 0.5) / P.size - 0.5) * P.domain;
+      let t = clamp(dot(p - a.xy, way) / long, 0.0, 1.0);
+      let d = distance(p, a.xy + way * t);
+      let q = p - mid;
+      let turn = atan2(q.y, select(q.x, 1.0, dot(q, q) < 1e-12));
+      let x = d * (1.0 + 0.05 * sin(3.0 * turn + seed) + 0.03 * sin(7.0 * turn + 2.3 * seed)) - sandsim_DIG_FLOOR * r;
+      run[i] = 0.5 * (x + sqrt(x * x + e * e)) - base;
+    }
     var lo = high - 3.0;
     var hi = high;
     for (var n = 0; n < 24; n++) {
       let l = 0.5 * (lo + hi);
+      let sunk = table - l;
       var cut = 0.0;
-      for (var i = 0; i < 1024; i++) { cut += max(top[i] - l, 0.0); }
+      for (var i = 0; i < 1024; i++) {
+        let u = run[i];
+        let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+        cut += max(top[i] - l - rise, 0.0);
+      }
       if (cut * cell > volume) { lo = l; } else { hi = l; }
     }
-    level = 0.5 * (lo + hi);
+    level = max(0.5 * (lo + hi), deepest);
     // The square for the next pass: the cut as found, with two strides to spare, never smaller than the spade.
+    let sunk = table - level;
     var reach = 0;
     for (var i = 0; i < 1024; i++) {
-      if (top[i] > level) {
+      let u = run[i];
+      let rise = select(slope * u, max(wet * u, sunk + slope * (u - sunk / wet)), sunk > 0.0);
+      if (top[i] - rise > level) {
         let o = abs(vec2i(i % 32, i / 32) - 16) * stride;
         reach = max(reach, max(o.x, o.y));
       }
@@ -16436,8 +16524,17 @@ fn life_shadow_width(width: f32, texel: f32, pick: f32) -> f32 {
 @group(0) @binding(6) var<storage, read_write> duneNear: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> duneFar: array<vec4f>;
 @group(0) @binding(8) var<storage, read_write> args: array<u32>;
+@group(0) @binding(9) var origin: texture_2d<f32>; // x: the undisturbed beach, see Sand.origin
 
 fn scatter_bed(xz: vec2f) -> f32 { return life_bed(heights, xz); }
+
+/**
+ * 1 where the sand the plants root in is still there, 0 where it has been dug away: a plant grows on the beach as
+ * the waves and the wind shape it, not at the bottom of a hole, where its sand and its roots went with the spade.
+ * Seagrass would otherwise sprout in a pit dug deeper than the sea bed it takes it for, and its leaves, which lie
+ * on the sand, would climb the walls.
+ */
+fn scatter_rooted(xz: vec2f, bed: f32) -> f32 { return smoothstep(0.3, 0.12, life_bed(origin, xz) - bed); }
 
 /** True where a stone covers the sand. */
 fn scatter_stone(xz: vec2f, bed: f32) -> bool {
@@ -16531,7 +16628,7 @@ fn scatter_grass(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_in
     let depth = P.grass.z - bed;
     let deep = smoothstep(0.62, 0.95, depth);
     let noise = 0.62 * gnoise(xz * 0.115 + vec2f(7.1, 2.9)) + 0.38 * gnoise(xz * 0.41 + vec2f(2.3, 8.4));
-    let meadow = deep * smoothstep(-0.12, 0.16, noise + 0.22 * smoothstep(1.0, 2.2, depth) - 0.06);
+    let meadow = deep * smoothstep(-0.12, 0.16, noise + 0.22 * smoothstep(1.0, 2.2, depth) - 0.06) * scatter_rooted(xz, bed);
     let seed = life_hash(tile * 4099u + i * 31u + 7u) & 0xffffffu;
     let threshold = life_unit(seed + 3u) * 0.85;
     if (meadow <= threshold) { continue; }
@@ -16597,7 +16694,7 @@ fn scatter_dune(@builtin(global_invocation_id) gid: vec3u) {
     let rise = bed - P.grass.z;
     let high = smoothstep(0.62, 0.95, rise);
     let noise = 0.65 * gnoise(xz * 0.23 + vec2f(3.7, 1.2)) + 0.35 * gnoise(xz * 0.71 + vec2f(8.1, 4.4));
-    let cover = high * smoothstep(-0.28, 0.22, noise + 0.3 * smoothstep(0.95, 1.4, rise));
+    let cover = high * smoothstep(-0.28, 0.22, noise + 0.3 * smoothstep(0.95, 1.4, rise)) * scatter_rooted(xz, bed);
     let threshold = (f32(k) + life_unit(seed + 3u)) / 3.0;
     if (cover <= threshold) { continue; }
 
@@ -16844,7 +16941,7 @@ ${Tz}`;this.k={field:new O5(i,{label:`life.field`,code:h,entry:`main`}),grass:ne
 ${e.rest}`;let n=Pz(e.vertex,[jz,e.rest]);this.frondBuffer=i.createBuffer({label:`life.fronds`,size:ee.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST}),i.queue.writeBuffer(this.frondBuffer,0,ee);let r=new T1(ee,4);c.get(r).buffer=this.frondBuffer;let o=$g(r,`vec4`,this.fronds*3).toReadOnly(),s=eh(aM(t.solids.texture,{filter:`nearest`})),l=Zf.mul(3),u=this.material(`life.algae`,()=>n(b,{vid:Xf,a:o.element(l),b:o.element(l.add(1)),c:o.element(l.add(2)),sway:this.swayNode,felt:this.feltNode,surf:v.surf,foam:v.foam,heights:v.heights,solids:s,smp:y,clock:this.clock,seg:vl(a.algae.segments)}),S(e)),d=new ps;d.setIndex(new Hr(Lz(3,a.algae.segments),1)),d.instanceCount=this.fronds;let f=new Ni(d,u);f.name=`life.algae`,f.frustumCulled=!1,this.group.add(f)}this.shadow=a.shadows?this.shadowPass(T.rest,O.rest):null}material(e,t,n){let r=new u1;r.name=e,r.side=2;let i=[0,1,2,3,4].map(e=>Gl(`vec4`,`life_v${e}`));r.vertexNode=I(()=>{let e=t().toVar();return i.forEach((t,n)=>t.assign(e.get(`c${n}`))),cm.mul(um).mul(Dl(e.get(`c0`).xyz,1))})();let a=n(i).toVar();return r.fragmentNode=kp(a.element(0),a.element(1)),r}shadowPass(e,t){let n=this.device,r=this.view.shadow.extents.map(()=>new d5(n,`LifeShadow`,{viewProj:`mat4x4f`,clock:`vec4f`})),{seagrass:i,marram:a}=this.quality,o=this.lists,s=[{list:o.grassNear,entry:`vs_grass`,slot:4,cascades:1,leaves:1,counts:[i.leaves,0]},{list:o.grassFar,entry:`vs_grass`,slot:5,cascades:1,leaves:1,counts:[i.leaves,0]},{list:o.duneNear,entry:`vs_dune`,slot:6,cascades:2,leaves:o.duneNear.leaves,counts:[a.leaves,a.farLeaves]},{list:o.duneFar,entry:`vs_dune`,slot:7,cascades:2,leaves:o.duneFar.leaves,counts:[a.leaves,a.farLeaves]}],c=s.map(()=>new d5(n,`LifeList`,{shape:`vec4f`})),l=m5(n,`life.shadow`,`${r[0].wgsl}${c[0].wgsl}${jz}
 ${e}
 ${t}
-${Dz}`),u=GPUShaderStage.VERTEX,d=[n.createBindGroupLayout({label:`life.shadow.cascade`,entries:[{binding:0,visibility:u,buffer:{type:`uniform`}}]}),n.createBindGroupLayout({label:`life.shadow.list`,entries:[{binding:0,visibility:u,buffer:{type:`uniform`}},{binding:1,visibility:u,buffer:{type:`read-only-storage`}},{binding:2,visibility:u,texture:{sampleType:`float`}},{binding:3,visibility:u,sampler:{type:`filtering`}},{binding:4,visibility:u,texture:{sampleType:`unfilterable-float`}},{binding:5,visibility:u,texture:{sampleType:`unfilterable-float`}}]})],f=n.createPipelineLayout({label:`life.shadow`,bindGroupLayouts:d}),p=new Map,m=e=>{let t=p.get(e);return t||(t=n.createRenderPipeline({label:`life.shadow.${e}`,layout:f,vertex:{module:l,entryPoint:e},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth32float`,depthWriteEnabled:!0,depthCompare:`less`,depthBias:2,depthBiasSlopeScale:1.6}}),p.set(e,t)),t},h=s.map(({list:e,entry:t,slot:r,cascades:i,leaves:a,counts:o},s)=>{let l=Math.max(2,Math.ceil(e.segments/2));c[s].set({shape:[a,l,...o]}).flush();let u=Iz(a,l),d=new Uint16Array(Math.ceil(u.length/2)*2);d.set(u);let f=n.createBuffer({label:`life.${e.name}.shadow`,size:d.byteLength,usage:GPUBufferUsage.INDEX|GPUBufferUsage.COPY_DST});return n.queue.writeBuffer(f,0,d),n.queue.writeBuffer(this.args,r*20,Uint32Array.of(u.length)),{list:e,pipeline:m(t),params:c[s],index:f,offset:r*20,cascades:i,groups:[]}}),g=this.view.shadow;return{cascades:r,lists:h,layout:d[1],cascadeGroups:r.map(e=>n.createBindGroup({label:`life.shadow`,layout:d[0],entries:[{binding:0,resource:{buffer:e.buffer}}]})),views:g.extents.map((e,t)=>g.texture.createView({dimension:`2d`,baseArrayLayer:t,arrayLayerCount:1}))}}encode(e,t){let{world:n,view:r,quality:i}=this,a=n.time,o=!this.started||Math.abs(a-this.last)>.25,s=o?0:Math.min(Math.max(a-this.last,0),.05),c=n.waves.wind,l=Math.max(0,Math.min(5,Math.round(Math.log2(n.water.size/i.field))));this.drift+=c.speed*s,this.fieldParams.set({size:i.field,dt:s,reset:+!!o,mip:l,wind:[Math.cos(c.direction),Math.sin(c.direction),c.speed,n.waves.travel],drift:this.drift}).flush();let u=this.sway.read.label,d=this.fieldGroups.get(u);d||(d=this.k.field.group({F:this.fieldParams,flow:n.water.flow,surf:n.water.surface,swayIn:this.sway.read,motionIn:this.felt.read,swayOut:this.sway.write,motionOut:this.felt.write,linearClamp:this.linear}),this.fieldGroups.set(u,d));let f=r.camera,p=f.position;this.frustum.multiplyMatrices(f.projectionMatrix,f.matrixWorldInverse);let m=this.frustum.elements,h=e=>[m[e],m[4+e],m[8+e],m[12+e]],g=h(0),_=h(1),v=h(3),y=[];for(let[e,t]of[[1,g],[-1,g],[1,_],[-1,_]]){let n=v.map((n,r)=>n+e*t[r]),r=Math.hypot(n[0],n[1],n[2])||1;y.push(n[0]/r,n[1]/r,n[2]/r,n[3]/r)}let b=i.seagrass,x=i.marram,S=72/Oz,C=Math.ceil(72/x.cell);this.scatterParams.set({eye:[p.x,p.y,p.z,0],planes:y,sun:[r.sun.x,r.sun.y,r.sun.z,0],grass:[Math.min(b.candidates,512),Oz,this.datum,S],lod:[b.full,b.thin,b.near,b.band],reach:[b.reach,x.reach,x.near,x.band],dune:[x.cell,C,0,0],caps:[this.lists.grassNear.cap,this.lists.grassFar.cap,this.lists.duneNear.cap,this.lists.duneFar.cap],clearing:this.clearing}).flush();let w=n.sand.height.read,T=this.scatterGroups.get(w);if(!T){let e={P:this.scatterParams,heights:w,solids:n.solids.texture,counts:this.counts,args:this.args,grassNear:this.lists.grassNear.buffer,grassFar:this.lists.grassFar.buffer,duneNear:this.lists.duneNear.buffer,duneFar:this.lists.duneFar.buffer};T=[this.k.grass.group(e),this.k.dune.group(e),this.k.finish.group(e)],this.scatterGroups.set(w,T)}e.clearBuffer(this.counts);let E=e.beginComputePass({label:`life`,...t?.pass(`life`)});this.k.field.dispatch(E,d,i.field,i.field),this.k.grass.dispatch(E,T[0],S*S*64),this.k.dune.dispatch(E,T[1],C*C),this.k.finish.dispatch(E,T[2],4),E.end(),this.sway.swap(),this.felt.swap(),this.swayNode.value=this.swaySides[this.sway.read===this.sway.a?0:1],this.feltNode.value=this.feltSides[this.felt.read===this.felt.a?0:1];let D=n.waves.stats?.significantHeight??0;this.clock.value.set(a,o?a:this.last,D,0),this.shadow&&this.group.visible&&this.drawShadows(e,a,D,t),this.last=a,this.started=!0}drawShadows(e,t,n,r){let i=this.shadow,a=this.view.shadow,o=new xn;for(let e=0;e<i.cascades.length;e++){o.multiplyMatrices(Mz,a.matrices[e]);let r=2*a.extents[e]/a.size;i.cascades[e].set({viewProj:o,clock:[t,n,r,+(e===0)]}).flush()}let s=this.sway.read,c=this.world.sand.height,l=(s===this.sway.a?0:1)+(c.read===c.a?0:2);for(let t=0;t<i.cascades.length;t++){let n=e.beginRenderPass({label:`life.shadow.${t}`,...r?.pass(`life.shadow`),colorAttachments:[],depthStencilAttachment:{view:i.views[t],depthLoadOp:`load`,depthStoreOp:`store`}});for(let e of i.lists){if(t>=e.cascades)continue;let r=e.groups[l];r||(r=this.device.createBindGroup({label:`life.shadow.${e.list.name}`,layout:i.layout,entries:[{binding:0,resource:{buffer:e.params.buffer}},{binding:1,resource:{buffer:e.list.buffer}},{binding:2,resource:s.createView()},{binding:3,resource:this.linear},{binding:4,resource:this.world.water.surface.createView()},{binding:5,resource:c.read.createView()}]}),e.groups[l]=r),n.setPipeline(e.pipeline),n.setBindGroup(0,i.cascadeGroups[t]),n.setBindGroup(1,r),n.setIndexBuffer(e.index,`uint16`),n.drawIndexedIndirect(this.args,e.offset)}n.end()}}get field(){return this.sway.read}async sample(e,t){let n=this.lists[e],r=Math.min(t,n.cap)*32,i=this.device.createBuffer({size:r,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),a=this.device.createCommandEncoder();a.copyBufferToBuffer(n.buffer,0,i,0,r),this.device.queue.submit([a.finish()]),await i.mapAsync(GPUMapMode.READ);let o=new Float32Array(i.getMappedRange().slice(0));return i.unmap(),i.destroy(),o}async read(){let e=this.device.createBuffer({size:80,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),t=this.device.createCommandEncoder();t.copyBufferToBuffer(this.args,0,e,0,80),this.device.queue.submit([t.finish()]),await e.mapAsync(GPUMapMode.READ);let n=new Uint32Array(e.getMappedRange().slice(0));return e.unmap(),e.destroy(),[1,6,11,16].map(e=>n[e])}dispose(){this.group.removeFromParent(),this.group.traverse(e=>{let t=e;t.isMesh&&(t.geometry.dispose(),t.material.dispose())}),this.sway.destroy(),this.felt.destroy();for(let e of Object.values(this.lists))e.buffer.destroy();if(this.counts.destroy(),this.args.destroy(),this.frondBuffer?.destroy(),this.fieldParams.buffer.destroy(),this.scatterParams.buffer.destroy(),this.shadow){for(let e of this.shadow.cascades)e.buffer.destroy();for(let e of this.shadow.lists)e.params.buffer.destroy(),e.index.destroy()}}};function zz(e,t){if(e.kind===`pebble`||e.kind===`shell`||e.kind===`wood`)return 0;let n=Math.min(1,Math.max(0,(.12-t)/.42));return n*n*(3-2*n)}async function Bz(e,t,n,r=PI){let{device:i,pool:a}=e,o=e.sand.size,s=await k5(i,e.sand.height.read),c=(e,t)=>{let n=Math.min(o-1,Math.max(0,Math.floor((e/72+.5)*o))),r=Math.min(o-1,Math.max(0,Math.floor((t/72+.5)*o)));return s[r*o+n]},l=typeof r==`function`?r(c):r,u=new Map,d=AI(7),f=[];for(let e of l){let r=e.asset?n.filter(t=>t.id===e.asset):[],i=r.length?r:n.filter(t=>t.kinds.includes(e.kind));if(!i.length)continue;let o=t=>{let n=e.size/t.size,[r,i]=t.scales??[0,1/0];return n<r?r/n:n>i?n/i:1},s=Math.min(...i.map(o)),l=i.filter(e=>o(e)<=s*1.0001),p=l[Math.floor(d()*l.length)],m=u.get(p.id);if(!m){let e=a.addShape(p.lods,p.low);m={shape:e,set:t.solids.add(new lA(p.lods,p.material,e.radius,96))},u.set(p.id,m)}let h=e.size/p.size,g=e.turn?new Zt(...e.turn).normalize():new Zt().setFromEuler(new jn((e.tilt?.[0]??0)*Math.PI/180,(e.yaw??0)*Math.PI/180,(e.tilt?.[1]??0)*Math.PI/180,`YXZ`)),_=[],v=1/0,y=-1/0;for(let e=0;e<p.hull.length;e+=3){let t=new N(p.hull[e],p.hull[e+1],p.hull[e+2]).applyQuaternion(g).multiplyScalar(h);_.push(t),v=Math.min(v,t.y),y=Math.max(y,t.y)}let b=e.sink??.2,x=v+(y-v)*b,S=c(e.x,e.z);for(let t of _)t.y<=x&&(S=Math.min(S,c(e.x+t.x,e.z+t.z)));let C=S-v-(y-v)*b,w=new xn().compose(new N(e.x,C,e.z),g,new N(h,h,h)),T=a.addBody(m.shape,w,{fixed:e.fixed??!1});m.set.add(T,[d(),h,e.size,e.char?-e.char:zz(e,S)]),f.push({body:T,asset:p,shape:m.shape,scale:h,placement:e,set:m.set})}return e.sand.settle(),f}var Vz=`// Look of stones, shells and driftwood: maps plus position become albedo, normal and roughness.
+${Dz}`),u=GPUShaderStage.VERTEX,d=[n.createBindGroupLayout({label:`life.shadow.cascade`,entries:[{binding:0,visibility:u,buffer:{type:`uniform`}}]}),n.createBindGroupLayout({label:`life.shadow.list`,entries:[{binding:0,visibility:u,buffer:{type:`uniform`}},{binding:1,visibility:u,buffer:{type:`read-only-storage`}},{binding:2,visibility:u,texture:{sampleType:`float`}},{binding:3,visibility:u,sampler:{type:`filtering`}},{binding:4,visibility:u,texture:{sampleType:`unfilterable-float`}},{binding:5,visibility:u,texture:{sampleType:`unfilterable-float`}}]})],f=n.createPipelineLayout({label:`life.shadow`,bindGroupLayouts:d}),p=new Map,m=e=>{let t=p.get(e);return t||(t=n.createRenderPipeline({label:`life.shadow.${e}`,layout:f,vertex:{module:l,entryPoint:e},primitive:{topology:`triangle-list`,cullMode:`none`},depthStencil:{format:`depth32float`,depthWriteEnabled:!0,depthCompare:`less`,depthBias:2,depthBiasSlopeScale:1.6}}),p.set(e,t)),t},h=s.map(({list:e,entry:t,slot:r,cascades:i,leaves:a,counts:o},s)=>{let l=Math.max(2,Math.ceil(e.segments/2));c[s].set({shape:[a,l,...o]}).flush();let u=Iz(a,l),d=new Uint16Array(Math.ceil(u.length/2)*2);d.set(u);let f=n.createBuffer({label:`life.${e.name}.shadow`,size:d.byteLength,usage:GPUBufferUsage.INDEX|GPUBufferUsage.COPY_DST});return n.queue.writeBuffer(f,0,d),n.queue.writeBuffer(this.args,r*20,Uint32Array.of(u.length)),{list:e,pipeline:m(t),params:c[s],index:f,offset:r*20,cascades:i,groups:[]}}),g=this.view.shadow;return{cascades:r,lists:h,layout:d[1],cascadeGroups:r.map(e=>n.createBindGroup({label:`life.shadow`,layout:d[0],entries:[{binding:0,resource:{buffer:e.buffer}}]})),views:g.extents.map((e,t)=>g.texture.createView({dimension:`2d`,baseArrayLayer:t,arrayLayerCount:1}))}}encode(e,t){let{world:n,view:r,quality:i}=this,a=n.time,o=!this.started||Math.abs(a-this.last)>.25,s=o?0:Math.min(Math.max(a-this.last,0),.05),c=n.waves.wind,l=Math.max(0,Math.min(5,Math.round(Math.log2(n.water.size/i.field))));this.drift+=c.speed*s,this.fieldParams.set({size:i.field,dt:s,reset:+!!o,mip:l,wind:[Math.cos(c.direction),Math.sin(c.direction),c.speed,n.waves.travel],drift:this.drift}).flush();let u=this.sway.read.label,d=this.fieldGroups.get(u);d||(d=this.k.field.group({F:this.fieldParams,flow:n.water.flow,surf:n.water.surface,swayIn:this.sway.read,motionIn:this.felt.read,swayOut:this.sway.write,motionOut:this.felt.write,linearClamp:this.linear}),this.fieldGroups.set(u,d));let f=r.camera,p=f.position;this.frustum.multiplyMatrices(f.projectionMatrix,f.matrixWorldInverse);let m=this.frustum.elements,h=e=>[m[e],m[4+e],m[8+e],m[12+e]],g=h(0),_=h(1),v=h(3),y=[];for(let[e,t]of[[1,g],[-1,g],[1,_],[-1,_]]){let n=v.map((n,r)=>n+e*t[r]),r=Math.hypot(n[0],n[1],n[2])||1;y.push(n[0]/r,n[1]/r,n[2]/r,n[3]/r)}let b=i.seagrass,x=i.marram,S=72/Oz,C=Math.ceil(72/x.cell);this.scatterParams.set({eye:[p.x,p.y,p.z,0],planes:y,sun:[r.sun.x,r.sun.y,r.sun.z,0],grass:[Math.min(b.candidates,512),Oz,this.datum,S],lod:[b.full,b.thin,b.near,b.band],reach:[b.reach,x.reach,x.near,x.band],dune:[x.cell,C,0,0],caps:[this.lists.grassNear.cap,this.lists.grassFar.cap,this.lists.duneNear.cap,this.lists.duneFar.cap],clearing:this.clearing}).flush();let w=n.sand.height.read,T=this.scatterGroups.get(w);if(!T){let e={P:this.scatterParams,heights:w,origin:n.sand.origin,solids:n.solids.texture,counts:this.counts,args:this.args,grassNear:this.lists.grassNear.buffer,grassFar:this.lists.grassFar.buffer,duneNear:this.lists.duneNear.buffer,duneFar:this.lists.duneFar.buffer};T=[this.k.grass.group(e),this.k.dune.group(e),this.k.finish.group(e)],this.scatterGroups.set(w,T)}e.clearBuffer(this.counts);let E=e.beginComputePass({label:`life`,...t?.pass(`life`)});this.k.field.dispatch(E,d,i.field,i.field),this.k.grass.dispatch(E,T[0],S*S*64),this.k.dune.dispatch(E,T[1],C*C),this.k.finish.dispatch(E,T[2],4),E.end(),this.sway.swap(),this.felt.swap(),this.swayNode.value=this.swaySides[this.sway.read===this.sway.a?0:1],this.feltNode.value=this.feltSides[this.felt.read===this.felt.a?0:1];let D=n.waves.stats?.significantHeight??0;this.clock.value.set(a,o?a:this.last,D,0),this.shadow&&this.group.visible&&this.drawShadows(e,a,D,t),this.last=a,this.started=!0}drawShadows(e,t,n,r){let i=this.shadow,a=this.view.shadow,o=new xn;for(let e=0;e<i.cascades.length;e++){o.multiplyMatrices(Mz,a.matrices[e]);let r=2*a.extents[e]/a.size;i.cascades[e].set({viewProj:o,clock:[t,n,r,+(e===0)]}).flush()}let s=this.sway.read,c=this.world.sand.height,l=(s===this.sway.a?0:1)+(c.read===c.a?0:2);for(let t=0;t<i.cascades.length;t++){let n=e.beginRenderPass({label:`life.shadow.${t}`,...r?.pass(`life.shadow`),colorAttachments:[],depthStencilAttachment:{view:i.views[t],depthLoadOp:`load`,depthStoreOp:`store`}});for(let e of i.lists){if(t>=e.cascades)continue;let r=e.groups[l];r||(r=this.device.createBindGroup({label:`life.shadow.${e.list.name}`,layout:i.layout,entries:[{binding:0,resource:{buffer:e.params.buffer}},{binding:1,resource:{buffer:e.list.buffer}},{binding:2,resource:s.createView()},{binding:3,resource:this.linear},{binding:4,resource:this.world.water.surface.createView()},{binding:5,resource:c.read.createView()}]}),e.groups[l]=r),n.setPipeline(e.pipeline),n.setBindGroup(0,i.cascadeGroups[t]),n.setBindGroup(1,r),n.setIndexBuffer(e.index,`uint16`),n.drawIndexedIndirect(this.args,e.offset)}n.end()}}get field(){return this.sway.read}async sample(e,t){let n=this.lists[e],r=Math.min(t,n.cap)*32,i=this.device.createBuffer({size:r,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),a=this.device.createCommandEncoder();a.copyBufferToBuffer(n.buffer,0,i,0,r),this.device.queue.submit([a.finish()]),await i.mapAsync(GPUMapMode.READ);let o=new Float32Array(i.getMappedRange().slice(0));return i.unmap(),i.destroy(),o}async read(){let e=this.device.createBuffer({size:80,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),t=this.device.createCommandEncoder();t.copyBufferToBuffer(this.args,0,e,0,80),this.device.queue.submit([t.finish()]),await e.mapAsync(GPUMapMode.READ);let n=new Uint32Array(e.getMappedRange().slice(0));return e.unmap(),e.destroy(),[1,6,11,16].map(e=>n[e])}dispose(){this.group.removeFromParent(),this.group.traverse(e=>{let t=e;t.isMesh&&(t.geometry.dispose(),t.material.dispose())}),this.sway.destroy(),this.felt.destroy();for(let e of Object.values(this.lists))e.buffer.destroy();if(this.counts.destroy(),this.args.destroy(),this.frondBuffer?.destroy(),this.fieldParams.buffer.destroy(),this.scatterParams.buffer.destroy(),this.shadow){for(let e of this.shadow.cascades)e.buffer.destroy();for(let e of this.shadow.lists)e.params.buffer.destroy(),e.index.destroy()}}};function zz(e,t){if(e.kind===`pebble`||e.kind===`shell`||e.kind===`wood`)return 0;let n=Math.min(1,Math.max(0,(.12-t)/.42));return n*n*(3-2*n)}async function Bz(e,t,n,r=PI){let{device:i,pool:a}=e,o=e.sand.size,s=await k5(i,e.sand.height.read),c=(e,t)=>{let n=Math.min(o-1,Math.max(0,Math.floor((e/72+.5)*o))),r=Math.min(o-1,Math.max(0,Math.floor((t/72+.5)*o)));return s[r*o+n]},l=typeof r==`function`?r(c):r,u=new Map,d=AI(7),f=[];for(let e of l){let r=e.asset?n.filter(t=>t.id===e.asset):[],i=r.length?r:n.filter(t=>t.kinds.includes(e.kind));if(!i.length)continue;let o=t=>{let n=e.size/t.size,[r,i]=t.scales??[0,1/0];return n<r?r/n:n>i?n/i:1},s=Math.min(...i.map(o)),l=i.filter(e=>o(e)<=s*1.0001),p=l[Math.floor(d()*l.length)],m=u.get(p.id);if(!m){let e=a.addShape(p.lods,p.low);m={shape:e,set:t.solids.add(new lA(p.lods,p.material,e.radius,96))},u.set(p.id,m)}let h=e.size/p.size,g=e.turn?new Zt(...e.turn).normalize():new Zt().setFromEuler(new jn((e.tilt?.[0]??0)*Math.PI/180,(e.yaw??0)*Math.PI/180,(e.tilt?.[1]??0)*Math.PI/180,`YXZ`)),_=[],v=1/0,y=-1/0;for(let e=0;e<p.hull.length;e+=3){let t=new N(p.hull[e],p.hull[e+1],p.hull[e+2]).applyQuaternion(g).multiplyScalar(h);_.push(t),v=Math.min(v,t.y),y=Math.max(y,t.y)}let b=e.sink??.2,x=v+(y-v)*b,S=c(e.x,e.z);for(let t of _)t.y<=x&&(S=Math.min(S,c(e.x+t.x,e.z+t.z)));let C=S-v-(y-v)*b,w=new xn().compose(new N(e.x,C,e.z),g,new N(h,h,h)),T=a.addBody(m.shape,w,{fixed:e.fixed??!1});m.set.add(T,[d(),h,e.size,e.char?-e.char:zz(e,S)]),f.push({body:T,asset:p,shape:m.shape,scale:h,placement:e,set:m.set})}return e.sand.settle(),f}var Vz=`// Look of stones, shells and driftwood: maps plus position become albedo, normal and roughness.
 //
 // Plain functions without bindings, textures and samplers are parameters. Metres, Y up, linear colour.
 // rock_look() takes screen derivatives, so call it from uniform control flow in a fragment shader.
