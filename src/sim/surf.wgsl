@@ -278,8 +278,11 @@ fn free_column(i: vec2i, s: vec4f, sand: f32, raised: bool) -> vec3f {
   let pressure = textureLoad(load, i, 0).x;
   if (!raised && pressure == 0.0) { return vec3f(s.w + s.x, s.x, 0.0); }
   let rock = textureLoad(solids, i, 0);
-  if (sand + s.x < rock.w) { return vec3f(sand + s.x, s.x, 0.0); }
   let level = s.w + s.x + pressure;
+  // An empty column has inverted bounds. After a body leaves, its pressure
+  // still decays over several frames and remains part of the free surface.
+  if (rock.w > rock.x) { return vec3f(level, s.x, 0.0); }
+  if (sand + s.x < rock.w) { return vec3f(sand + s.x, s.x, 0.0); }
   // A second stone passing overhead does not obscure the water on a ledge.
   let top = select(rock.y, rock.x, -rock.z <= level);
   let depth = min(s.x, level - top);

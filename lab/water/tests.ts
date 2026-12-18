@@ -50,7 +50,7 @@ async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) =
   await run(1e-5, 1); // consumes the reset
   write();
   const read = async (texture = water.state.read) => {
-    const bytesPerRow = n * (texture === water.surface ? 8 : 16);
+    const bytesPerRow = n * (texture.format === 'r32float' ? 4 : texture.format === 'rg32float' ? 8 : 16);
     const buf = device.createBuffer({ size: n * bytesPerRow, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const e = device.createCommandEncoder();
     e.copyTextureToBuffer({ texture }, { buffer: buf, bytesPerRow }, [n, n]);
@@ -125,6 +125,28 @@ export async function stoneContact(device: GPUDevice) {
   return { maxSpeed, maxLevelError, pass: maxSpeed < 1e-4 && maxLevelError < 1e-4 };
 }
 
+// Lift a submerged slab out of a still pool. In the middle of its footprint,
+// before waves arrive from the edges, the surface must follow the decaying head.
+export async function stoneWake(device: GPUDevice) {
+  const n = 256, depth = 0.4, thickness = 0.12;
+  const t = await bench(device, n, () => -depth, () => depth);
+  const load = new Float32Array(n * n);
+  for (let j = n / 2 - 4; j < n / 2 + 4; j++) for (let i = n / 2 - 4; i < n / 2 + 4; i++) {
+    const k = j * n + i;
+    load[k] = thickness;
+    t.start[4 * k] = depth - thickness;
+  }
+  // The slab has just left the solids map. Water and pressure still describe the previous frame.
+  t.write();
+  device.queue.writeTexture({ texture: t.water.load.read }, load, { bytesPerRow: n * 4 }, [n, n]);
+  await t.run(1 / 60, 1);
+  const state = await t.read(), pressure = await t.read(t.water.load.read), surface = await t.read(t.water.surface);
+  const k = n * (n / 2) + n / 2;
+  const remaining = pressure[k];
+  const levelError = Math.abs(surface[2 * k] - (state[4 * k] + state[4 * k + 3] + remaining));
+  return { remaining, levelError, pass: remaining > 0 && remaining < thickness && levelError < 1e-4 };
+}
+
 // A boulder comes to rest with its foot on the bed and its sides above the
 // water. The open space must not close when the body stops moving.
 export async function stoneOverhang(device: GPUDevice) {
@@ -174,6 +196,7 @@ export async function runTests(n = 1024) {
   const out: Record<string, unknown> = {};
   out.stoneSurface = await stoneSurface(device);
   out.stoneContact = await stoneContact(device);
+  out.stoneWake = await stoneWake(device);
   out.stoneOverhang = await stoneOverhang(device);
 
   // 1. Lake at rest over rough ground with islands.
