@@ -181,7 +181,7 @@ export class Physics implements InteractionWorld, PailWorld {
       mass: o.mass ?? (o.density !== undefined ? o.density * shape.volume : undefined),
     });
     const body = o.body ?? (o.shape ? this.simulation.pool.addBody(o.shape, o.matrix.clone(), { fixed: o.fixed ?? false }) : null);
-    this.links.push({ rigid, body, scale, start: { position, rotation: q } });
+    this.links[rigid.id] = { rigid, body, scale, start: { position, rotation: q } };
     return rigid.id;
   }
 
@@ -201,6 +201,18 @@ export class Physics implements InteractionWorld, PailWorld {
     const l = this.links[id];
     this.engine.disable(l.rigid);
     if (l.body) { l.body.visible = false; if (l.body.fixed) this.simulation.pool.fixedVersion++; }
+  }
+
+  /**
+   * Takes a body out of the world for good and gives back what it held: its solver body, its number (the next body
+   * added may get it) and its instance in the body pool. Whoever draws the instance lets go of it as well.
+   */
+  destroyBody(id: number): void {
+    const l = this.links[id];
+    if (!l || l.rigid.removed) return;
+    this.engine.remove(l.rigid);
+    if (l.body) this.simulation.pool.remove(l.body);
+    l.body = null;
   }
 
   /** The solver's side of a body, for the helpers in this folder. */
@@ -330,7 +342,7 @@ export class Physics implements InteractionWorld, PailWorld {
     };
   }
 
-  get bodyCount(): number { return this.links.length; }
+  get bodyCount(): number { return this.engine.count; }
   /** Bodies that were simulated in the last step. */
   get activeCount(): number { return this.engine.awake; }
 
@@ -436,7 +448,8 @@ export class Physics implements InteractionWorld, PailWorld {
     this.ray.dir = direction;
     // Never the carried body, nor `ignore`: a body just let go of is still where it was until the next step.
     const carried = this.engine.carry.body?.body;
-    const gone = ignore >= 0 ? this.links[ignore]?.rigid.body : undefined;
+    const left = ignore >= 0 ? this.links[ignore]?.rigid : undefined;
+    const gone = left && !left.removed ? left.body : undefined;
     const both = carried && gone && carried !== gone ? (c: { parent(): unknown }) => c.parent() !== gone : undefined;
     const hit = this.engine.world.castRay(this.ray, maxDistance, true, undefined, GROUPS.pick, undefined, carried ?? gone, both);
     return hit ? this.hitOf(hit.collider.handle, origin, direction, hit.timeOfImpact) : null;
@@ -461,7 +474,7 @@ export class Physics implements InteractionWorld, PailWorld {
 
   grab(body: number, point: Vec3): boolean {
     const l = this.links[body];
-    if (!l) return false;
+    if (!l || l.rigid.removed) return false;
     if (this.takes(l.rigid) && !this.loosen(l)) return false;
     return this.engine.grab(l.rigid, point, this.limit);
   }

@@ -38,7 +38,7 @@ You steer as in a first-person game: a click into the picture captures the mouse
 | Shovel heaps up | hold the right button, or Alt | |
 | Throw a stone | take the stone with a click, then hold the button and let go; or hold G and let go | release in motion |
 | Tools | 1 hand, 2 shovel, 3 heap up, 4 stick, 5 beach ball, 6 bucket; tool menu: short right click, move the mouse to the tool, left click; or hold Tab, move the mouse, let go | long press on sky or sea |
-| Bring a stone | hold B, move the mouse or the arrow keys to a stone (pebble to boulder, each with its weight), let go: it plops down in front of you. Z (Y on a German keyboard) or the last entry of the menu takes the last one away again, resetting the beach all of them | |
+| Bring a stone | hold B, move the mouse or the arrow keys to a stone (pebble to boulder, each with its weight), let go: it plops down in front of you. Up to 100 stay, then the next one takes the place of the oldest ([docs/notes/spawned-stones.md](docs/notes/spawned-stones.md)). Z (Y on a German keyboard) or the last entry of the menu takes the last one away again, resetting the beach all of them | |
 | God mode | settings > Controls: endless strength, any loose stone can be lifted, carried and thrown, however heavy | |
 | Shape a ball of sand | press the hand on wet sand and hold briefly; on dry sand it becomes a handful that trickles | |
 | Holding | stone, beach ball, ball of sand, handful and bucket float in front of you at the pointer; the wheel or + / - carries stone and bucket further away or closer (bucket 0.7 to 3.2 m), for the ball of sand it changes the size | under the finger |

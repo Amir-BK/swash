@@ -45,6 +45,12 @@ export class SolidSet {
     this.items.push({ body, data, last: new Float32Array(12), fresh: true });
   }
 
+  /** Stops drawing `body`, which makes room for another. */
+  remove(body: Body): void {
+    const i = this.items.findIndex((it) => it.body === body);
+    if (i >= 0) this.items.splice(i, 1);
+  }
+
   /** `pixels`: height of the picture, decides how much detail a stone needs. */
   update(camera: PerspectiveCamera, frustum: Frustum, pixels: number): void {
     for (const l of this.levels) l.count = 0;

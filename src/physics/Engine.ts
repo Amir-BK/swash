@@ -72,6 +72,8 @@ export class Engine {
   private frame = 1 / 60;
   private readonly queue = new RAPIER.EventQueue(true);
   private readonly owners = new Map<number, Rigid>();
+  /** Numbers of bodies taken out for good (remove), for the next ones. */
+  private readonly unused: number[] = [];
   /** Colliders that belong to no body: trunks and the like (obstacle). */
   private readonly obstacles = new Set<number>();
   private readonly t3 = { x: 0, y: 0, z: 0 };
@@ -126,7 +128,8 @@ export class Engine {
     const fixed = d.fixed ?? false;
     const density = { rock: 2650, ball: 3.6, wood: 560, shell: 1900, sand: 1700, pail: 950 }[d.kind];
     const mass = d.mass ?? d.shape.volume * density;
-    const b = new Rigid(this.bodies.length, d.kind, d.shape, mass, fixed, d.grabbable ?? !fixed);
+    // The number of a body taken out for good (remove) is given to the next one.
+    const b = new Rigid(this.unused.pop() ?? this.bodies.length, d.kind, d.shape, mass, fixed, d.grabbable ?? !fixed);
     const r = d.rotation ?? { x: 0, y: 0, z: 0, w: 1 };
     b.p.set([d.position.x, d.position.y, d.position.z]);
     b.q.set([r.x, r.y, r.z, r.w]);
@@ -136,7 +139,9 @@ export class Engine {
     b.surface = fixed ? d.surface : undefined;
     b.loosens = fixed && (d.loosens ?? false);
     this.build(b);
-    this.bodies.push(b);
+    // Answers to questions asked for an earlier body of this number are not about this one.
+    b.placed = this.time;
+    this.bodies[b.id] = b;
     if (this.given.length < this.bodies.length * 6) { const g = new Float64Array(this.given.length * 2); g.set(this.given); this.given = g; }
     if (!fixed && this.map.known) b.patch.guess(this.map, b.p[X], b.p[Z], b.shape.radius + 0.06, this.time);
     return b;
@@ -249,13 +254,30 @@ export class Engine {
 
   /** Takes a body out of the world; its number stays reserved. */
   disable(b: Rigid): void {
+    if (b.removed) return;
     if (this.carry.body === b) this.carry.release();
     b.enabled = false;
     b.body.setEnabled(false);
   }
 
+  /**
+   * Takes a body out of the world for good: its solver body and collider are freed, and its number goes to the next
+   * body that is added. Whoever still holds the number must let go of it.
+   */
+  remove(b: Rigid): void {
+    if (b.removed) return;
+    this.unbuild(b);
+    b.enabled = false;
+    b.removed = true;
+    this.unused.push(b.id);
+  }
+
+  /** Bodies in the solver, without those taken out for good. */
+  get count(): number { return this.bodies.length - this.unused.length; }
+
   /** Puts a body somewhere else, at rest unless velocities are given. */
   place(b: Rigid, position: Vec3, rotation?: ArrayLike<number>, velocity?: Vec3): void {
+    if (b.removed) return;
     b.enabled = true;
     b.body.setEnabled(true);
     b.p.set([position.x, position.y, position.z]);

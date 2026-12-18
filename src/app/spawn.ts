@@ -7,9 +7,11 @@
  * A stone plops down in front of the visitor, where the view meets the ground when that is near, otherwise a little
  * ahead; heavier ones a little further away. At most MAX_SPAWNED stay: the next one takes the place of the oldest.
  * undo() (key Z, or the last entry of the menu) takes the last one away again; resetting the beach takes them all.
+ * A stone taken away is gone for good: its rigid body, its slot in the body pool and its instance are given back, so
+ * spawning and taking away can go on for as long as one plays.
  */
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import type { Shape } from '../render/BodyPool.ts';
+import type { Body, Shape } from '../render/BodyPool.ts';
 import { SolidSet } from '../render/Solids.ts';
 import type { View } from '../render/View.ts';
 import type { Physics } from '../physics/Physics.ts';
@@ -51,13 +53,12 @@ export const SPAWNS: readonly SpawnKind[] = [
   { id: 'boulder', label: { de: 'Findling', en: 'Boulder' }, asset: 'boulder_skull', kind: 'boulder', size: 1.3, icon: outline(24.8, 19, -1) },
 ];
 
-/** Spawned stones that stay at once; the next one takes the place of the oldest. */
-export const MAX_SPAWNED = 24;
 /**
- * Bodies made of one kind at most. Taken away, they wait to come back (the body pool cannot give a slot back), so
- * the beach never holds more than SPAWNS.length × PER_KIND of them, however long one plays.
+ * Spawned stones that stay at once; the next one takes the place of the oldest. Set from what they cost, measured in
+ * docs/notes/spawned-stones.md: lying still they cost next to nothing, moving (landing, or rolled by the swash) they
+ * cost the solver, and 100 of them still fit a frame on a mid-range computer.
  */
-const PER_KIND = 12;
+export const MAX_SPAWNED = 100;
 
 export interface SpawnItem {
   id: string;
@@ -69,12 +70,8 @@ export interface SpawnItem {
   liftable: boolean;
 }
 
-interface Ready {
-  kind: SpawnKind; asset: SolidAsset; shape: Shape; set: SolidSet; scale: number; mass: number; low: number;
-  /** Bodies made of this kind so far, and those of them taken out of the world, ready to come back. */
-  count: number; spare: Made[];
-}
-interface Made { id: number; ready: Ready }
+interface Ready { kind: SpawnKind; asset: SolidAsset; shape: Shape; set: SolidSet; scale: number; mass: number; low: number }
+interface Made { id: number; body: Body; ready: Ready }
 
 const UP = new Vector3(0, 1, 0);
 
@@ -86,27 +83,27 @@ export class Spawner {
   private constructor(private readonly world: World, private readonly physics: Physics, private readonly ready: Map<string, Ready>) {}
 
   /**
-   * While loading, before View.compile(): finds the scan of every kind, its shape in the pool and the set that draws
-   * it (the scenery's own where it placed that scan, else a new one), and weighs it.
+   * While loading, before View.compile(): finds the scan of every kind, its shape in the pool (the scenery's where it
+   * placed that scan), a set that draws it with room for MAX_SPAWNED, and weighs it. The sets are the spawner's own:
+   * those of the scenery are as big as the scenery needs.
    */
   static prepare(world: World, view: View, physics: Physics, assets: readonly SolidAsset[], placed: readonly Placed[]): Spawner {
     const ready = new Map<string, Ready>();
-    const own = new Map<string, { shape: Shape; set: SolidSet }>();
-    for (const p of placed) if (!own.has(p.asset.id)) own.set(p.asset.id, { shape: p.shape, set: p.set });
+    const shapes = new Map<string, Shape>();
+    const sets = new Map<string, SolidSet>();
+    for (const p of placed) if (!shapes.has(p.asset.id)) shapes.set(p.asset.id, p.shape);
     for (const kind of SPAWNS) {
       const asset = assets.find((a) => a.id === kind.asset) ?? assets.find((a) => a.kinds.includes(kind.kind)) ?? assets[0];
       if (!asset) continue;
-      let known = own.get(asset.id);
-      if (!known) {
-        const shape = world.pool.addShape(asset.lods, asset.low);
-        known = { shape, set: view.solids.add(new SolidSet(asset.lods, asset.material, shape.radius, PER_KIND)) };
-        own.set(asset.id, known);
-      }
+      let shape = shapes.get(asset.id);
+      if (!shape) shapes.set(asset.id, (shape = world.pool.addShape(asset.lods, asset.low)));
+      let set = sets.get(asset.id);
+      if (!set) sets.set(asset.id, (set = view.solids.add(new SolidSet(asset.lods, asset.material, shape.radius, MAX_SPAWNED))));
       const scale = kind.size / asset.size;
       // Lowest point of the hull below its origin, for a stone that stands upright: how high it has to start.
       let low = 0;
       for (let i = 1; i < asset.hull.length; i += 3) low = Math.min(low, asset.hull[i] * scale);
-      ready.set(kind.id, { kind, asset, ...known, scale, mass: physics.rockMass(asset.hull, scale), low, count: 0, spare: [] });
+      ready.set(kind.id, { kind, asset, shape, set, scale, mass: physics.rockMass(asset.hull, scale), low });
     }
     return new Spawner(world, physics, ready);
   }
@@ -121,7 +118,7 @@ export class Spawner {
 
   /**
    * Drops a stone of kind `id` in front of the eye that looks along `forward`. Returns its body number, or -1 for an
-   * unknown kind, or when the body pool or the set is full and no stone of this kind can move here.
+   * unknown kind, or when the body pool is full.
    */
   spawn(id: string, eye: Vec3, forward: Vec3): number {
     const ready = this.ready.get(id);
@@ -146,36 +143,24 @@ export class Spawner {
     const turn = new Quaternion().setFromAxisAngle(UP, 2.4 * n + Math.atan2(fx, fz));
     turn.multiply(new Quaternion().setFromEuler(new Euler(0.12 * Math.sin(n), 0, 0.1 * Math.cos(1.7 * n))));
     const matrix = new Matrix4().compose(new Vector3(x, y, z), turn, new Vector3(scale, scale, scale));
-    // The oldest goes when there are enough (never the one in the hands); one of this kind that went comes back,
-    // before a new one is made.
+    // The oldest goes when there are enough, never the one in the hands.
     if (this.made.length >= MAX_SPAWNED) {
       const i = this.made.findIndex((m) => m.id !== physics.held);
       if (i >= 0) this.retire(i);
     }
-    let stone = ready.spare.pop();
-    if (!stone && ready.count < PER_KIND && !ready.set.full && !world.pool.full) {
-      const body = world.pool.addBody(ready.shape, matrix);
-      ready.set.add(body, [(0.37 * n) % 1, scale, kind.size, 0]);
-      ready.count++;
-      stone = { id: physics.addBody({ kind: 'rock', points: ready.asset.hull, matrix, body }), ready };
-      this.made.push(stone);
-      return stone.id;
-    }
-    if (!stone) {
-      // All stones of this kind are out: the oldest of them moves here, unless it is the one in the hands.
-      const i = this.made.findIndex((m) => m.ready === ready && m.id !== physics.held);
-      if (i < 0) return -1;
-      [stone] = this.made.splice(i, 1);
-    }
-    physics.placeBody(stone.id, matrix);
+    if (world.pool.full || ready.set.full) return -1;
+    const body = world.pool.addBody(ready.shape, matrix);
+    ready.set.add(body, [(0.37 * n) % 1, scale, kind.size, 0]);
+    const stone = { id: physics.addBody({ kind: 'rock', points: ready.asset.hull, matrix, body }), body, ready };
     this.made.push(stone);
     return stone.id;
   }
 
+  /** Takes a spawned stone out of the world for good (from the hands as well) and gives back all it held. */
   private retire(i: number): void {
     const [stone] = this.made.splice(i, 1);
-    this.physics.removeBody(stone.id);
-    stone.ready.spare.push(stone);
+    stone.ready.set.remove(stone.body);
+    this.physics.destroyBody(stone.id);
   }
 
   /** Takes the stone spawned last away again (from the hands as well); false when there is none. */

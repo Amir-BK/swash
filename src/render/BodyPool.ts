@@ -24,7 +24,10 @@ export interface Body {
   rests: boolean;
   visible: boolean;
   castShadow: boolean;
+  /** Its row in `matrices`; a removed body gives it to the next one. */
   slot: number;
+  /** Never given twice, unlike the slot: tells a body apart from an earlier one in the same slot. */
+  serial: number;
   /** False for bodies that leave no print in the sand, such as balls of sand that make their own heap. */
   prints?: boolean;
   /** What the stone carries of water, for SolidSet: the water plane in the frame of the mesh (normal, offset in metres), then how wet (physics/wetting.ts). */
@@ -34,6 +37,7 @@ export interface Body {
 const STRIDE = 12;
 
 export class BodyPool {
+  /** The bodies there are, in no particular order (remove takes one out of the middle). */
   readonly bodies: Body[] = [];
   /** Bumped whenever a fixed body is added or moved. */
   fixedVersion = 0;
@@ -44,6 +48,10 @@ export class BodyPool {
   private vtx: number[] = [];
   private idx: number[] = [];
   private uploaded = false;
+  /** Slots given back by remove, and how many slots were ever used: the rows flush has to write. */
+  private readonly unused: number[] = [];
+  private used = 0;
+  private serial = 0;
 
   constructor(private readonly device: GPUDevice, readonly capacity = 512) {
     this.matrices = device.createBuffer({ label: 'bodies', size: capacity * 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -72,10 +80,21 @@ export class BodyPool {
 
   addBody(shape: Shape, matrix: Matrix4, opts: { fixed?: boolean; castShadow?: boolean } = {}): Body {
     if (this.bodies.length >= this.capacity) throw new Error('BodyPool is full');
-    const body: Body = { shape, matrix, fixed: opts.fixed ?? false, rests: true, visible: true, castShadow: opts.castShadow ?? true, slot: this.bodies.length, wet: new Float32Array(8) };
+    const slot = this.unused.pop() ?? this.used++;
+    const body: Body = { shape, matrix, fixed: opts.fixed ?? false, rests: true, visible: true, castShadow: opts.castShadow ?? true, slot, serial: this.serial++, wet: new Float32Array(8) };
     this.bodies.push(body);
     if (body.fixed) this.fixedVersion++;
     return body;
+  }
+
+  /** Takes a body out for good; its slot goes to the next body that is added. */
+  remove(body: Body): void {
+    const i = this.bodies.indexOf(body);
+    if (i < 0) return;
+    this.bodies.splice(i, 1);
+    this.unused.push(body.slot);
+    body.visible = false;
+    if (body.fixed) this.fixedVersion++;
   }
 
   /** Uploads geometry once and all transforms every frame. */
@@ -93,7 +112,7 @@ export class BodyPool {
     }
     if (!this.bodies.length) return;
     for (const b of this.bodies) this.data.set(b.matrix.elements, b.slot * 16);
-    this.device.queue.writeBuffer(this.matrices, 0, this.data, 0, this.bodies.length * 16);
+    this.device.queue.writeBuffer(this.matrices, 0, this.data, 0, this.used * 16);
   }
 
   bindGeometry(pass: GPURenderPassEncoder): void {

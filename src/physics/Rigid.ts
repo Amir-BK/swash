@@ -48,6 +48,8 @@ export class Rigid {
   body!: RigidBody;
   collider!: Collider;
   enabled = true;
+  /** Taken out for good (Engine.remove): its solver body is gone and its number may belong to another body. */
+  removed = false;
 
   /** Centre of mass, attitude, velocities. */
   readonly p = new Float64Array(3);

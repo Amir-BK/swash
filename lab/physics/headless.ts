@@ -3,6 +3,7 @@
  *   node lab/physics/headless.ts [name ...]
  * The test "walk" drives the real Walker of the controls and needs
  *   node --experimental-transform-types lab/physics/headless.ts walk
+ * The measurement "crowd" (what spawned stones cost the solver, about two minutes) runs only when named.
  */
 import { Engine, STEP } from '../../src/physics/Engine.ts';
 import type { Rigid } from '../../src/physics/Rigid.ts';
@@ -590,8 +591,78 @@ const tests: Record<string, () => Promise<void>> = {
       check(times[120] < 1.5, 'within budget');
     }
   },
+
+  async recycle() {
+    console.log('recycle: bodies taken out for good give their number and their solver body back');
+    const { e, beach } = await scene({ moisture: 0.5 });
+    const made = (n: number, from: number): Rigid[] => Array.from({ length: n }, (_, i) => stone(e, 0.08, ((from + i) % 8) * 0.4 - 1.6, 0.3, Math.floor((from + i) / 8) * 0.4 - 1, from + i));
+    const first = made(40, 0);
+    run(e, beach, 1);
+    const solver = e.world.bodies.len();
+    const gone = first.slice(10, 30);
+    for (const b of gone) e.remove(b);
+    e.remove(gone[0]);
+    e.disable(gone[1]);
+    e.place(gone[2], { x: 0, y: 1, z: 0 });
+    check(e.count === 20 && e.world.bodies.len() === solver - 20, `20 of 40 taken out: ${e.count} bodies, ${e.world.bodies.len()} in Rapier (was ${solver})`);
+    run(e, beach, 0.5);
+    // Answers to the questions asked for the old bodies are still on their way: the new ones must not take them.
+    const again = made(25, 40);
+    const ids = new Set(gone.map((b) => b.id));
+    check(again.slice(0, 20).every((b) => ids.has(b.id)) && again[20].id === 40, 'their numbers are given again, then new ones');
+    check(again.every((b) => e.bodies[b.id] === b) && e.count === 45 && e.world.bodies.len() === solver + 5, `${e.count} bodies, ${e.world.bodies.len()} in Rapier`);
+    run(e, beach, 4);
+    const lying = again.every((b) => b.asleep && Math.abs(b.p[1] - beach.height(b.p[0], b.p[2])) < 0.1);
+    check(lying, 'the new bodies land and sleep where they were put');
+  },
+
+  async crowd() {
+    // What spawned stones cost the solver (src/app/spawn.ts): the beach's 80 loose stones, then N stones of the spawn
+    // menu's six sizes, spread out or all in one heap, on a slope the swash runs over. CPU time of the solver per frame
+    // (receive, update, ask), while they land and later, when the dry ones sleep and the swash keeps the others moving.
+    console.log('crowd: spawned stones on a beach with swash (ms per frame: landing median/p95, later median/p95)');
+    const sizes = [0.09, 0.17, 0.3, 0.5, 0.9, 1.3];
+    const sea = (_x: number, z: number, t: number): { level: number; fx: number; fz: number; rise: number } =>
+      ({ level: 0.08 * Math.sin(0.9 * z - 1.6 * t), fx: 0, fz: 0.35 * Math.sin(0.9 * z - 1.6 * t), rise: -0.115 * Math.cos(0.9 * z - 1.6 * t) });
+    for (const heap of [false, true]) {
+      for (const count of [0, 24, 50, 100, 150, 200]) {
+        const { e, beach } = await scene({ height: (_x, z) => 0.08 * z - 0.6, water: sea, moisture: 0.6, size: 512, solidCell: 0.14 });
+        // The scene's own loose stones: small, along the waterline, asleep before anything is spawned.
+        for (let i = 0; i < 80; i++) stone(e, 0.02 + 0.13 * ((i * 37) % 10) / 10, (i % 16) * 1.1 - 9, 0, Math.floor(i / 16) * 1.4 + 3, 100 + i);
+        run(e, beach, 4);
+        const made: Rigid[] = [];
+        const timed = (seconds: number): number[] => {
+          const times: number[] = [];
+          for (let t = 0; t < seconds; t += 1 / 60) {
+            const t0 = performance.now();
+            e.receive(beach); e.update(1 / 60); e.ask(beach);
+            times.push(performance.now() - t0);
+            beach.frame(e);
+          }
+          return times.sort((a, b) => a - b);
+        };
+        const landing: number[] = [];
+        // A stone every 0.15 s, as fast as the menu can be clicked: spread over 8 x 6 m across the waterline, or onto
+        // one spot 1.5 m wide.
+        for (let i = 0; i < count; i++) {
+          const size = sizes[i % 6], r = 0.4 * size;
+          const x = heap ? 0.75 * Math.sin(i * 2.4) * Math.sqrt((i % 7) / 7) : ((i * 0.618) % 1) * 8 - 4;
+          const z = heap ? 6 + 0.75 * Math.cos(i * 2.4) * Math.sqrt((i % 7) / 7) : ((i * 0.382) % 1) * 6 + 3.5;
+          const top = made.reduce((y, b) => Math.hypot(b.p[0] - x, b.p[2] - z) < b.shape.radius + r ? Math.max(y, b.p[1] + b.shape.radius) : y, 0.08 * z - 0.6);
+          made.push(stone(e, r, x, top + r + 0.15, z, 7 + i, 0.75));
+          landing.push(...timed(0.15));
+        }
+        landing.push(...timed(2));
+        landing.sort((a, b) => a - b);
+        run(e, beach, 6);
+        const later = timed(4);
+        const q = (a: number[], p: number): number => a.length ? a[Math.min(a.length - 1, Math.floor(p * a.length))] : 0;
+        console.log(`  ${heap ? 'heap  ' : 'spread'} ${String(count).padStart(3)} spawned: landing ${f(q(landing, 0.5))} / ${f(q(landing, 0.95))}, later ${f(q(later, 0.5))} / ${f(q(later, 0.95))}, awake later ${e.awake} of ${e.bodies.length}`);
+      }
+    }
+  },
 };
 
-for (const [name, test] of Object.entries(tests)) if (only.length ? only.includes(name) : name !== 'walk') await test();
+for (const [name, test] of Object.entries(tests)) if (only.length ? only.includes(name) : name !== 'walk' && name !== 'crowd') await test();
 console.log(failed ? `${failed} checks failed` : 'all checks passed', `(step ${f(STEP * 1000, 2)} ms)`);
 process.exit(failed ? 1 : 0);

@@ -116,7 +116,7 @@ export class BodyMaps {
   private readonly fixedWhole: UndersideMap;
   private readonly poses: GPUBuffer;
   private readonly poseData = new Float32Array(MAX_POSES * 16);
-  private readonly tracks = new Map<Body, Track>();
+  private readonly tracks = new WeakMap<Body, Track>();
 
   constructor(private readonly device: GPUDevice, origin: GPUTexture, fineTexels: number, wideTexels: number) {
     const list = (label: string, count: number, stride: number): GPUBuffer =>
@@ -225,17 +225,17 @@ export class BodyMaps {
         } else {
           const at = pose(e);
           all.still.push({ range: low, pose: at });
-          all.key += `;${b.slot}`;
+          all.key += `;${b.serial}`;
           if (inside) {
             near.still.push({ range: sharp, pose: at });
-            near.key += `;${b.slot}`;
+            near.key += `;${b.serial}`;
           }
           if (b.fixed) {
             fixedAll.still.push({ range: low, pose: at });
-            fixedAll.key += `;${b.slot}`;
+            fixedAll.key += `;${b.serial}`;
             if (inside) {
               fixedNear.still.push({ range: sharp, pose: at });
-              fixedNear.key += `;${b.slot}`;
+              fixedNear.key += `;${b.serial}`;
             }
           }
           const wide = reach * 0.8;
