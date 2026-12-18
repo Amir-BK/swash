@@ -66,6 +66,26 @@ export class Underwater {
   private readonly tilt: [number, number] = [0, 0];
   private readonly lastEye = new Vector3();
   private readonly viewProj = new Matrix4();
+  private readonly _invWorld = new Matrix4();
+  private readonly _right = new Vector3();
+  private readonly _up = new Vector3();
+  private readonly _forward = new Vector3();
+  private readonly _corner = new Vector3();
+  private readonly _eye4 = [0, 0, 0, 0];
+  private readonly _corner4 = [0, 0, 0, 0];
+  private readonly _right4 = [0, 0, 0, 0];
+  private readonly _down4 = [0, 0, 0, 0];
+  private readonly _fwd4 = [0, 0, 0, 0];
+  private readonly _sun4 = [0, 0, 0, 0];
+  private readonly _sunlight4 = [0, 0, 0, 0];
+  private readonly _skylight4 = [0, 0, 0, 0];
+  private readonly _absorb4 = [0, 0, 0, 0];
+  private readonly _scatter4 = [0, 0, 0, 0];
+  private readonly _bed4 = [0, 0, 0, 0];
+  private readonly _caustic4 = [0, 0, 0, 0];
+  private readonly _size2 = [0, 0];
+  private readonly _outSize2 = [0, 0];
+  private readonly _offset2 = [0, 0];
   private readonly after: (() => void)[] = [];
   private index = 0;
   private view!: UnderwaterView;
@@ -207,25 +227,41 @@ export class Underwater {
     const { camera: cam, width, height } = view;
     const e = cam.matrixWorld.elements;
     const tan = Math.tan((cam.fov * Math.PI) / 360);
-    const right = new Vector3(e[0], e[1], e[2]).multiplyScalar(tan * cam.aspect);
-    const up = new Vector3(e[4], e[5], e[6]).multiplyScalar(tan);
-    const forward = new Vector3(-e[8], -e[9], -e[10]);
-    const corner = forward.clone().sub(right).add(up);
+    const right = this._right.set(e[0], e[1], e[2]).multiplyScalar(tan * cam.aspect);
+    const up = this._up.set(e[4], e[5], e[6]).multiplyScalar(tan);
+    const forward = this._forward.set(-e[8], -e[9], -e[10]);
+    const corner = this._corner.copy(forward).sub(right).add(up);
     // Unjittered, reversed depth, built here so that the projection state of the camera does not matter.
     const { near, far } = cam;
     const t = near * tan;
     this.viewProj.makePerspective(-t * cam.aspect, t * cam.aspect, t, -t, near, far, WebGPUCoordinateSystem, true);
-    this.viewProj.multiply(new Matrix4().copy(cam.matrixWorld).invert());
+    this.viewProj.multiply(this._invWorld.copy(cam.matrixWorld).invert());
     const { caustics } = this.src;
     const { absorption, scattering } = this.optics;
+    this._eye4[0] = cam.position.x; this._eye4[1] = cam.position.y; this._eye4[2] = cam.position.z; this._eye4[3] = near;
+    this._corner4[0] = corner.x; this._corner4[1] = corner.y; this._corner4[2] = corner.z; this._corner4[3] = far;
+    this._right4[0] = right.x * 2; this._right4[1] = right.y * 2; this._right4[2] = right.z * 2; this._right4[3] = cam.aspect;
+    this._down4[0] = up.x * -2; this._down4[1] = up.y * -2; this._down4[2] = up.z * -2; this._down4[3] = view.time % 3600;
+    this._fwd4[0] = forward.x; this._fwd4[1] = forward.y; this._fwd4[2] = forward.z;
+    this._sun4[0] = view.sun.x; this._sun4[1] = view.sun.y; this._sun4[2] = view.sun.z;
+    this._sunlight4[0] = view.sunLight.x; this._sunlight4[1] = view.sunLight.y; this._sunlight4[2] = view.sunLight.z;
+    this._skylight4[0] = view.skyLight[0]; this._skylight4[1] = view.skyLight[1]; this._skylight4[2] = view.skyLight[2];
+    this._absorb4[0] = absorption[0]; this._absorb4[1] = absorption[1]; this._absorb4[2] = absorption[2];
+    this._scatter4[0] = scattering[0]; this._scatter4[1] = scattering[1]; this._scatter4[2] = scattering[2];
+    this._bed4[0] = this.bed[0]; this._bed4[1] = this.bed[1]; this._bed4[2] = this.bed[2];
+    this._caustic4[0] = caustics.centre[0]; this._caustic4[1] = caustics.centre[1]; this._caustic4[2] = caustics.shear[0]; this._caustic4[3] = caustics.shear[1];
+    this._size2[0] = width; this._size2[1] = height;
+    this._outSize2[0] = view.outWidth; this._outSize2[1] = view.outHeight;
+    if (view.sceneOffset) { this._offset2[0] = view.sceneOffset[0]; this._offset2[1] = view.sceneOffset[1]; }
+    else { this._offset2[0] = 0; this._offset2[1] = 0; }
     this.frame.set({
-      viewProj: this.viewProj, eye: [...cam.position.toArray(), near],
-      rayCorner: [...corner.toArray(), far], rayRight: [...right.multiplyScalar(2).toArray(), cam.aspect], rayDown: [...up.multiplyScalar(-2).toArray(), view.time % 3600],
-      forward: [...forward.toArray(), 0],
-      sun: [...view.sun.toArray(), 0], sunlight: [...view.sunLight.toArray(), 0], skylight: [...view.skyLight, 0],
-      absorb: [...absorption, 0], scatter: [...scattering, 0], bed: [...this.bed, 0],
-      caustic: [...caustics.centre, ...caustics.shear], causticExtent: caustics.extent, causticGain: this.causticGain,
-      size: [width, height], outSize: [view.outWidth, view.outHeight], sceneOffset: view.sceneOffset ?? [0, 0], jitter: view.jitter,
+      viewProj: this.viewProj, eye: this._eye4,
+      rayCorner: this._corner4, rayRight: this._right4, rayDown: this._down4,
+      forward: this._fwd4,
+      sun: this._sun4, sunlight: this._sunlight4, skylight: this._skylight4,
+      absorb: this._absorb4, scatter: this._scatter4, bed: this._bed4,
+      caustic: this._caustic4, causticExtent: caustics.extent, causticGain: this.causticGain,
+      size: this._size2, outSize: this._outSize2, sceneOffset: this._offset2, jitter: view.jitter,
       shafts: this.shafts, murk: this.murk, seaLevel: view.seaLevel, dt: view.dt, index: this.index, lineWidth: this.lineWidth, focus: 2.2, aperture: 0.005,
     }).flush();
   }

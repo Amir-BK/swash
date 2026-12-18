@@ -58,8 +58,10 @@ export class SolidSet {
     const focal = pixels / (2 * Math.tan((camera.fov * Math.PI) / 360));
     for (const it of this.items) {
       const e = it.body.matrix.elements;
-      const rows = [e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13], e[2], e[6], e[10], e[14]];
-      if (it.fresh) { it.last.set(rows); it.fresh = false; }
+      ROWS[0] = e[0]; ROWS[1] = e[4]; ROWS[2] = e[8]; ROWS[3] = e[12];
+      ROWS[4] = e[1]; ROWS[5] = e[5]; ROWS[6] = e[9]; ROWS[7] = e[13];
+      ROWS[8] = e[2]; ROWS[9] = e[6]; ROWS[10] = e[10]; ROWS[11] = e[14];
+      if (it.fresh) { it.last.set(ROWS); it.fresh = false; }
       const scale = Math.hypot(e[0], e[1], e[2]);
       SPHERE.center.set(e[12], e[13], e[14]);
       SPHERE.radius = this.radius * scale;
@@ -69,12 +71,12 @@ export class SolidSet {
         const want = size > 420 ? 0 : size > 130 ? 1 : size > 36 ? 2 : 3;
         const level = this.levels[Math.min(want, this.levels.length - 1)];
         const o = level.count++ * STRIDE;
-        level.data.array.set(rows, o);
+        level.data.array.set(ROWS, o);
         level.data.array.set(it.last, o + 12);
         level.data.array.set(it.data, o + 24);
         level.data.array.set(it.body.wet, o + 28);
       }
-      it.last.set(rows);
+      it.last.set(ROWS);
     }
     for (const l of this.levels) {
       l.mesh.visible = l.count > 0;
@@ -87,6 +89,7 @@ export class SolidSet {
 }
 
 const SPHERE = new Sphere();
+const ROWS = new Float32Array(12);
 
 export class Solids {
   readonly group = new Group();

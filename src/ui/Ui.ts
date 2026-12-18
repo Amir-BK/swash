@@ -21,9 +21,11 @@ import { PauseMenu } from './pause.ts';
 import { PhotoBar } from './photo/PhotoBar.ts';
 import { ToolRing } from './ring.ts';
 import { StartScreen } from './start.ts';
+import { DebugMenu, type DebugCallbacks, type DebugSnapshot } from './debug.ts';
 import { Stats, type StatsFrame } from './stats.ts';
 import baseCss from './styles/base.css?inline';
 import controlsCss from './styles/controls.css?inline';
+import debugCss from './styles/debug.css?inline';
 import dockCss from './styles/dock.css?inline';
 import glassCss from './styles/glass.css?inline';
 import helpCss from './styles/help.css?inline';
@@ -76,6 +78,7 @@ const OWN_KEYS: HelpEntry[] = [
   { action: 'ui.photo', group: 'ui', label: STRINGS.photoMode, keys: ['KeyP'] },
   { action: 'ui.hide', group: 'ui', label: STRINGS.hide, keys: ['KeyH'] },
   { action: 'ui.stats', group: 'ui', label: STRINGS.stats, keys: ['KeyT'] },
+  { action: 'ui.debug', group: 'ui', label: STRINGS.debug, keys: ['Backquote'] },
   { action: 'ui.cursor', group: 'ui', label: STRINGS.cursor, keys: ['KeyV'] },
   { action: 'ui.back', group: 'ui', label: STRINGS.stepBack, keys: ['Escape'] },
 ];
@@ -106,6 +109,9 @@ export class Ui {
   private helpPage!: HelpPage;
   private notices!: Notices;
   private stats!: Stats;
+  private debugMenu!: DebugMenu;
+  private debugCallbacks: DebugCallbacks | null = null;
+  private debugOpen = false;
   private definitions!: SVGSVGElement;
   private start: StartScreen | null = null;
   private starting: boolean;
@@ -150,7 +156,7 @@ export class Ui {
     this.entries = options.help;
     this.element = h('div', { class: 'sw-root' });
     this.style = h('style');
-    this.style.textContent = [baseCss, glassCss, dockCss, panelCss, controlsCss, helpCss, ringCss, noticesCss, startCss, photoCss, pauseCss].join('\n');
+    this.style.textContent = [baseCss, glassCss, dockCss, panelCss, controlsCss, helpCss, ringCss, noticesCss, startCss, photoCss, pauseCss, debugCss].join('\n');
     this.theme = new Theme(this.element);
     this.build();
     if (this.start) this.warming = this.warmUp();
@@ -242,7 +248,10 @@ export class Ui {
     this.helpPage.setEntries(this.entries);
     this.notices = new Notices(this.context, () => this.updateTheme());
     this.stats = new Stats(this.context);
-    this.element.replaceChildren(this.style, definitions, this.stats.element, this.dock.element, this.notices.element, this.toolRing.element);
+    this.debugMenu = new DebugMenu(this.context, (on) => { if (on) this.openDebug(); else this.closeDebug(); });
+    if (this.debugCallbacks) this.debugMenu.attach(this.debugCallbacks);
+    if (this.debugOpen) this.debugMenu.setOpen(true);
+    this.element.replaceChildren(this.style, definitions, this.stats.element, this.debugMenu.badge, this.debugMenu.panel, this.dock.element, this.notices.element, this.toolRing.element);
     if (this.starting) {
       if (!this.startLeaving || !this.start) {
         this.start = new StartScreen(this.context, definitions);
@@ -403,7 +412,7 @@ export class Ui {
   private sync(): void {
     const play = this.play;
     if (!play || !this.pauseMenu) return;
-    const pause = this.played && !play.captured() && !this.start && !this.trouble && !this.isOpen && !this.photoBar?.active && !this.toolRing.isOpen;
+    const pause = this.played && !play.captured() && !this.start && !this.trouble && !this.isOpen && !this.debugOpen && !this.photoBar?.active && !this.toolRing.isOpen;
     if (pause === this.resting) return;
     this.resting = pause;
     if (pause) {
@@ -422,7 +431,7 @@ export class Ui {
     const play = this.play;
     if (!play) return;
     // The photo mode works with a free mouse: closing a panel over it leaves the mouse free.
-    const free = !this.isOpen && !this.start && !this.trouble && !this.photoBar?.active;
+    const free = !this.isOpen && !this.debugOpen && !this.start && !this.trouble && !this.photoBar?.active;
     if (free && this.played && !play.captured() && (navigator.userActivation?.isActive ?? true)) void play.capture().then(() => this.sync());
     this.sync();
   }
@@ -498,6 +507,36 @@ export class Ui {
 
   /** Feeds the read-out of the timings; while settings.stats is off it only keeps the values. The T key switches it. */
   setStats(frame: StatsFrame): void { this.stats.update(frame); }
+
+  /** True while the tilde (~) debug menu is open. */
+  get isDebugOpen(): boolean { return this.debugOpen; }
+
+  attachDebug(callbacks: DebugCallbacks): void {
+    this.debugCallbacks = callbacks;
+    this.debugMenu.attach(callbacks);
+  }
+
+  setDebug(snapshot: DebugSnapshot): void { this.debugMenu.update(snapshot); }
+
+  openDebug(): void {
+    if (this.start || this.trouble || this.debugOpen) return;
+    this.freeCursor();
+    this.debugOpen = true;
+    this.debugMenu.setOpen(true);
+    this.sync();
+  }
+
+  closeDebug(): void {
+    if (!this.debugOpen) return;
+    this.debugOpen = false;
+    this.debugMenu.setOpen(false);
+    this.settle();
+  }
+
+  toggleDebug(): void {
+    if (this.debugOpen) this.closeDebug();
+    else this.openDebug();
+  }
 
   toast(text: Text | string, options?: ToastOptions): void { this.notices.toast(text, options); }
 
@@ -733,6 +772,11 @@ export class Ui {
     // An Escape that gave the captured mouse back has done its work: it does not also leave the photo mode.
     if (event.code === 'Escape' && this.play && (this.play.captured() || performance.now() - this.freedAt < ESCAPE_FREED)) return;
     // Physical keys, as in the input map: the same place on every keyboard layout.
+    if (event.code === 'Backquote' || event.key === '~' || event.key === '`') {
+      this.toggleDebug();
+      event.preventDefault();
+      return;
+    }
     switch (event.code) {
       case 'KeyH': void this.toggleHidden(); break;
       case 'KeyP': this.photoKey(); break;
@@ -745,7 +789,8 @@ export class Ui {
         break;
       }
       case 'Escape':
-        if (this.hidden) this.setHidden(false);
+        if (this.debugOpen) this.closeDebug();
+        else if (this.hidden) this.setHidden(false);
         else if (this.dock.page === this.helpPage) this.closeHelp();
         else if (this.isOpen) this.close();
         else if (this.photoBar?.active) this.photoBar.back();
@@ -795,4 +840,5 @@ function save(blob: Blob): void {
 
 export { troubleFor };
 export type { RingRequest, RingTool } from './ring.ts';
+export type { DebugCallbacks, DebugSnapshot } from './debug.ts';
 export type { HelpEntry, Language, StatsFrame, ToastOptions, TroubleKind, UiActions };

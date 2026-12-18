@@ -23,6 +23,7 @@ import { Post } from './post/Post.ts';
 import { SandMaps } from './sand/SandMaps.ts';
 import { Formations } from './sky/formations.ts';
 import { Sky } from './sky/sky.ts';
+import { Storm } from './sky/Storm.ts';
 import { SkyOcclusion } from './SkyOcclusion.ts';
 import { Solids } from './Solids.ts';
 import { Spray } from './spray/Spray.ts';
@@ -76,6 +77,8 @@ export class View {
   readonly sky: Sky;
   /** Cloud Lab's volumetric clouds around the place. */
   readonly formations: Formations;
+  /** Real storms: overcast deck, 3D rain streaks, forked lightning, flash lighting and thunder timing. */
+  readonly storm: Storm;
   readonly surfaces: Surfaces;
   /** The ground beyond the square baked at load, and the tops of the plants on it (world/flora writes them). */
   readonly farMap: FarMap;
@@ -118,6 +121,12 @@ export class View {
   private band: [number, number, number, number] = [0, 0, 1, 1];
   private readonly swapped: Swapped[] = [];
   private readonly prev = new Matrix4();
+  private readonly _viewProj = new Matrix4();
+  private readonly _jittered = new Matrix4();
+  private readonly _invJittered = new Matrix4();
+  private readonly _forward = new Vector3();
+  private readonly _skyLvl: [number, number, number] = [0, 0, 0];
+  private readonly _stormSun: [number, number, number] = [0, 0, 0];
   private index = 0;
   private resolving = false;
   private width = 0;
@@ -189,6 +198,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
 
     this.sky = new Sky(device, { reflectionSize: quality.water >= 1536 ? 512 : 256 });
     this.formations = new Formations(device, this.sky);
+    this.storm = new Storm(device);
 
     const maps = new SandMaps(device, { size: quality.sand >= 2048 ? 2048 : 1024 });
     const foam = createFoamTextures(device, { size: quality.water >= 1536 ? 2048 : 1024 });
@@ -282,11 +292,16 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
   }
 
   /** `dt`: seconds of world time since the last frame, which the surfaces turn into motion. */
-  private uniforms(dt: number, jitter: [number, number], viewProj: Matrix4): void {
-    const { frame: f, world, camera, shadow, caustics } = this;
+  private uniforms(dt: number, jitter: [number, number], viewProj: Matrix4, invViewProj: Matrix4): void {
+    const { frame: f, world, camera, shadow, caustics, storm, formations } = this;
     f.set('eye', camera.position, world.time);
-    const shade = this.formations.shade;
-    for (let i = 0; i < shade.length; i += 4) f.item('cloud', i >> 2, shade[i], shade[i + 1], shade[i + 2], shade[i + 3]);
+    if (formations.shadeDirty) {
+      const shade = formations.shade;
+      for (let i = 0; i < shade.length; i += 4) f.item('cloud', i >> 2, shade[i], shade[i + 1], shade[i + 2], shade[i + 3]);
+      formations.shadeDirty = false;
+    }
+    f.set('weather', storm.overcast, storm.rain, storm.wetness, formations.shadeActive ? 1 : 0);
+    f.set('lightning', storm.boltDir[0], storm.boltDir[1], storm.boltDir[2], storm.flashLux);
     f.set('sun', this.sun, world.water.driftMix);
     f.set('sunLight', this.sunLight, world.water.seaLevel);
     f.set('grid', world.water.size, world.sand.size, 1, this.index);
@@ -299,7 +314,8 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     f.set('scatter', ...this.look.tint, this.look.murk);
     f.set('look', this.look.glitter, 0, 0, 0);
     f.set('lens', camera.near, camera.far, dt);
-    f.set('haze', ...this.sky.extinction, world.waves.travel);
+    const mist = storm.rain * 0.0045;
+    f.set('haze', this.sky.extinction[0] + mist, this.sky.extinction[1] + mist, this.sky.extinction[2] + mist, world.waves.travel);
     f.set('landing', ...this.spray.landing.window);
     const sw = world.sand.detail.window;
     f.set('sandWindow', sw[0], sw[1], sw[2], sw[3]);
@@ -310,7 +326,27 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     f.set('fireLight', ...this.camp.light);
     f.set('mood', ...this.camp.mood);
     f.set('wind', Math.cos(PREVAILING), Math.sin(PREVAILING), Math.cos(world.swell.swell.direction), Math.sin(world.swell.swell.direction));
-    for (let i = 0; i < 9; i++) { const a = this.sky.ambient.irradiance; f.item('ambient', i, a[i * 4], a[i * 4 + 1], a[i * 4 + 2]); }
+    const oc = storm.overcast;
+    const dim = 1 - 0.58 * oc;
+    const tintR = dim * (1 - 0.12 * oc);
+    const tintG = dim * (1 - 0.06 * oc);
+    const tintB = dim * (1 + 0.06 * oc);
+    const fl = storm.flashLux;
+    const flR = fl * 0.76, flG = fl * 0.86, flB = fl * 1.0;
+    const [bx, by, bz] = storm.boltDir;
+    const a = this.sky.ambient.irradiance;
+    for (let i = 0; i < 9; i++) {
+      let r = a[i * 4] * tintR;
+      let g = a[i * 4 + 1] * tintG;
+      let b = a[i * 4 + 2] * tintB;
+      if (fl > 0) {
+        if (i === 0) { r += flR * 0.35; g += flG * 0.35; b += flB * 0.35; }
+        else if (i === 1) { r += flR * 0.55 * by; g += flG * 0.55 * by; b += flB * 0.55 * by; }
+        else if (i === 2) { r += flR * 0.55 * bz; g += flG * 0.55 * bz; b += flB * 0.55 * bz; }
+        else if (i === 3) { r += flR * 0.55 * bx; g += flG * 0.55 * bx; b += flB * 0.55 * bx; }
+      }
+      f.item('ambient', i, r, g, b);
+    }
     f.set('tail', ...(world.waves.tail as unknown as [number, number, number, number]));
     // The swell for sea_at() in ocean/seaSample.ts, with the phases of this moment.
     const sea = world.swell.pack(world.time, world.water.swellGain);
@@ -320,7 +356,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
       f.item('swellAmp', i, sea.amp[4 * i], sea.amp[4 * i + 1], sea.amp[4 * i + 2], sea.amp[4 * i + 3]);
     }
     f.matrix('viewProj', viewProj);
-    f.matrix('invViewProj', viewProj.clone().invert());
+    f.matrix('invViewProj', invViewProj);
     f.matrix('shadow0', shadow.matrices[0]);
     f.matrix('shadow1', shadow.matrices[1]);
     void jitter;
@@ -330,7 +366,8 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
   private relight(): void {
     const { direction: d, illuminance: e } = this.sky.key;
     this.sun.set(d[0], Math.max(d[1], 0.015), d[2]).normalize();
-    this.sunLight.set(...e);
+    const keep = 1 - this.storm.overcast * 0.92;
+    this.sunLight.set(e[0] * keep, e[1] * keep, e[2] * keep);
   }
 
   /**
@@ -348,7 +385,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     camera.clearViewOffset();
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    const viewProj = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const viewProj = this._viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     // The opaque pass sees the band around the picture too: the same pixels, more of them.
     camera.setViewOffset(w, h, -left, -top, bandWidth, bandHeight);
     camera.updateProjectionMatrix();
@@ -358,7 +395,8 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     const jitter: [number, number] = [halton(phase, 2) - 0.5, halton(phase, 3) - 0.5];
     camera.setViewOffset(w, h, jitter[0], jitter[1], w, h);
     camera.updateProjectionMatrix();
-    const jittered = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const jittered = this._jittered.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const invJittered = this._invJittered.copy(jittered).invert();
     camera.setViewOffset(w, h, jitter[0] - left, jitter[1] - top, bandWidth, bandHeight);
     camera.updateProjectionMatrix();
     for (const s of this.swapped) {
@@ -371,9 +409,10 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     const pre = device.createCommandEncoder({ label: 'view.pre' });
     this.formations.frame();
     this.sky.encode(pre, profiler);
-    const forward = camera.getWorldDirection(new Vector3());
+    const forward = camera.getWorldDirection(this._forward);
     world.waves.encode(pre, world.time, profiler);
-    this.caustics.encode(pre, this.sun, { x: camera.position.x + forward.x * 8, z: camera.position.z + forward.z * 8 }, world.time, world.water.seaLevel, profiler);
+    const causticsActive = this.look.caustics > 0 && (this.sunLight.x + this.sunLight.y + this.sunLight.z) > 0.015 && this.sun.y > 0.005;
+    this.caustics.encode(pre, this.sun, { x: camera.position.x + forward.x * 8, z: camera.position.z + forward.z * 8 }, world.time, world.water.seaLevel, profiler, causticsActive);
     this.shadow.encode(pre, this.sun, camera.position, forward, world.sand.height.read, world.sand.detail, profiler);
     for (const x of this.extras) x.encode(pre, profiler);
     this.occlusion.encode(pre, world.sand.height.read, profiler);
@@ -383,7 +422,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     }, profiler);
     device.queue.submit([pre.finish()]);
 
-    this.uniforms(step, jitter, jittered);
+    this.uniforms(step, jitter, jittered, invJittered);
     renderer.setClearColor(0x000000, 0);
     renderer.autoClear = true;
     renderer.autoClearColor = true;
@@ -404,17 +443,25 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     const post = device.createCommandEncoder({ label: 'view.post' });
     // Onto the finished water image, before anything that filters over time.
     if (this.spray.active) this.drawSpray(post, jittered, profiler);
-    if (this.index === 0) this.prev.copy(viewProj);
-    // depthScene covers the band as well: the picture starts at (left, top) in it.
     const depthScene = this.raw(this.opaque.depthTexture!);
     const depthWater = this.raw(this.wet.depthTexture!);
+    if (this.storm.active) {
+      this._stormSun[0] = this.sunLight.x; this._stormSun[1] = this.sunLight.y; this._stormSun[2] = this.sunLight.z;
+      this.storm.draw(post, {
+        color: this.raw(this.wet.texture), motion: this.raw(this.wet.textures[1]),
+        depthScene, depthWater, sceneOffset: [left, top],
+      }, jittered, camera.position, camera.fov, {
+        ambient: this.skyLevel(), sunLight: this._stormSun, seaLevel: world.water.seaLevel,
+      }, this.under.state.amount, profiler);
+    }
+    if (this.index === 0) this.prev.copy(viewProj);
     // Water between the lens and what was drawn; returns the input while the camera is dry.
     const color = this.under.encodeMedium(post, { color: this.raw(this.wet.texture), depthScene, depthWater }, profiler);
     const { under } = this;
     const overlay = under.wet || under.lens.wet ? (e: GPUCommandEncoder, image: GPUTexture) => under.encodeOverlay(e, image, { depthScene, depthWater }, profiler) : undefined;
     const target = shot ? shot.target.createView() : this.context.getCurrentTexture().createView();
     this.post.encode(post, target, { color, depthScene, sceneOffset: [left, top], depthWater, motion: this.raw(this.wet.textures[1]) },
-      { viewProj, prevViewProj: this.prev, invViewProjJittered: jittered.clone().invert(), jitter, near: camera.near, far: camera.far }, dt, world.time, profiler, overlay,
+      { viewProj, prevViewProj: this.prev, invViewProjJittered: invJittered, jitter, near: camera.near, far: camera.far }, dt, world.time, profiler, overlay,
       shot ? { index: shot.index, count: shot.count } : undefined);
     const done = profiler?.endFrame(post);
     device.queue.submit([post.finish()]);
@@ -432,7 +479,13 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
   /** Irradiance of the sky on level ground, frame_ambient((0, 1, 0)) = c0 + c1 - c6 - c8. */
   private skyLevel(): [number, number, number] {
     const a = this.sky.ambient.irradiance;
-    return [0, 1, 2].map((k) => Math.max(a[k] + a[4 + k] - a[24 + k] - a[32 + k], 0)) as [number, number, number];
+    const oc = this.storm.overcast;
+    const dim = 1 - 0.58 * oc;
+    const out = this._skyLvl;
+    out[0] = Math.max(a[0] + a[4] - a[24] - a[32], 0) * dim * (1 - 0.12 * oc);
+    out[1] = Math.max(a[1] + a[5] - a[25] - a[33], 0) * dim * (1 - 0.06 * oc);
+    out[2] = Math.max(a[2] + a[6] - a[26] - a[34], 0) * dim * (1 + 0.06 * oc);
+    return out;
   }
 
   /** `jittered`: the matrix the targets were drawn with. */

@@ -183,28 +183,50 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 // ---------------------------------------------------------------------------
 // Momentum
 // ---------------------------------------------------------------------------
+var<workgroup> mom_s: array<vec4f, 121>; // 11 x 11 covering wid*8 - 1 .. wid*8 + 9 (offsets -1..+2)
+var<workgroup> mom_l: array<f32, 81>;   // 9 x 9 covering wid*8 .. wid*8 + 8 (offsets 0..+1)
+
 @compute @workgroup_size(8, 8)
-fn momentum(@builtin(global_invocation_id) gid: vec3u) {
+fn momentum(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let dim = vec2i(textureDimensions(S0));
+  let edge = dim - 1;
+  let baseS = vec2i(wid.xy * 8u) - 1;
+  let baseL = vec2i(wid.xy * 8u);
+  for (var k = lid; k < 121u; k += 64u) {
+    let q = clamp(baseS + vec2i(i32(k % 11u), i32(k / 11u)), vec2i(0), edge);
+    mom_s[k] = textureLoad(S0, q, 0);
+  }
+  for (var k = lid; k < 81u; k += 64u) {
+    let q = clamp(baseL + vec2i(i32(k % 9u), i32(k / 9u)), vec2i(0), edge);
+    mom_l[k] = textureLoad(loadIn, q, 0).x;
+  }
+  workgroupBarrier();
+
   let i = vec2i(gid.xy);
-  let C = load_state(S0, i);
-  let E = load_state(S0, i + vec2i(1, 0));
-  let W = load_state(S0, i + vec2i(-1, 0));
-  let S = load_state(S0, i + vec2i(0, 1));
-  let N = load_state(S0, i + vec2i(0, -1));
+  if (any(i >= dim)) { return; }
+  let lx = local.x + 1u;
+  let ly = local.y + 1u;
+  let ci = ly * 11u + lx;
+  let C = mom_s[ci];
+  let E = mom_s[ci + 1u];
+  let W = mom_s[ci - 1u];
+  let S = mom_s[ci + 11u];
+  let N = mom_s[ci - 11u];
 
   if (C.x + E.x + S.x < DRY) {
     textureStore(S1, i, vec4f(C.x, 0.0, 0.0, C.w));
     return;
   }
 
-  let EE = load_state(S0, i + vec2i(2, 0));
-  let SS = load_state(S0, i + vec2i(0, 2));
-  let SE = load_state(S0, i + vec2i(1, 1));
-  let NE = load_state(S0, i + vec2i(1, -1));
-  let SW = load_state(S0, i + vec2i(-1, 1));
+  let EE = mom_s[ci + 2u];
+  let SS = mom_s[ci + 22u];
+  let SE = mom_s[ci + 12u];
+  let NE = mom_s[ci - 10u];
+  let SW = mom_s[ci + 10u];
 
+  let li = local.y * 9u + local.x;
   let k = P.dt / P.dx;
-  let headC = C.x + C.w + textureLoad(loadIn, i, 0).x;
+  let headC = C.x + C.w + mom_l[li];
 
   // Volume fluxes through the faces around both velocity points.
   let qxW = face_depth(W, C, W.y) * W.y;
@@ -237,7 +259,7 @@ fn momentum(@builtin(global_invocation_id) gid: vec3u) {
     let d = 0.5 * (qzC + qzE);
     let adv = max(a, 0.0) * (C.y - W.y) + min(b, 0.0) * (E.y - C.y)
             + max(c, 0.0) * (C.y - N.y) + min(d, 0.0) * (S.y - C.y);
-    let headE = E.x + E.w + load_state(loadIn, i + vec2i(1, 0)).x;
+    let headE = E.x + E.w + mom_l[li + 1u];
     u = C.y - k * adv / max(hm, 0.004) - face_gravity(C, E, k) * k * (headE - headC) + calm * smoothstep(0.015, 0.12, min(C.x, E.x)) * (outE - outC) / max(hm, 0.004);
     let vm = 0.25 * (C.z + E.z + N.z + NE.z);
     let speed = sqrt(u * u + vm * vm);
@@ -255,7 +277,7 @@ fn momentum(@builtin(global_invocation_id) gid: vec3u) {
     let d = 0.5 * (qxC + qxS);
     let adv = max(a, 0.0) * (C.z - N.z) + min(b, 0.0) * (S.z - C.z)
             + max(c, 0.0) * (C.z - W.z) + min(d, 0.0) * (E.z - C.z);
-    let headS = S.x + S.w + load_state(loadIn, i + vec2i(0, 1)).x;
+    let headS = S.x + S.w + mom_l[li + 9u];
     v = C.z - k * adv / max(hm, 0.004) - face_gravity(C, S, k) * k * (headS - headC) + calm * smoothstep(0.015, 0.12, min(C.x, S.x)) * (outS - outC) / max(hm, 0.004);
     let um = 0.25 * (C.y + S.y + W.y + SW.y);
     let speed = sqrt(v * v + um * um);
@@ -264,7 +286,6 @@ fn momentum(@builtin(global_invocation_id) gid: vec3u) {
     let cap = min(mix(FLOW_COURANT_THIN, FLOW_COURANT_DEEP, deep_share(hf)) / k, 3.2 * sqrt(P.g * (hf + 0.02)));
     v = clamp(v, -cap, cap);
   }
-  let edge = vec2i(textureDimensions(S0)) - 1;
   if (i.x >= edge.x) { u = 0.0; }
   if (i.y >= edge.y) { v = 0.0; }
   textureStore(S1, i, vec4f(C.x, u, v, C.w));
@@ -273,15 +294,27 @@ fn momentum(@builtin(global_invocation_id) gid: vec3u) {
 // ---------------------------------------------------------------------------
 // Continuity, swell forcing at the rim
 // ---------------------------------------------------------------------------
+var<workgroup> cont_s: array<vec4f, 100>; // 10 x 10 covering wid*8 - 1 .. wid*8 + 8
+
 @compute @workgroup_size(8, 8)
-fn continuity(@builtin(global_invocation_id) gid: vec3u) {
-  let i = vec2i(gid.xy);
+fn continuity(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   let n = vec2i(textureDimensions(S0));
-  let C = load_state(S0, i);
-  let E = load_state(S0, i + vec2i(1, 0));
-  let S = load_state(S0, i + vec2i(0, 1));
-  var W = load_state(S0, i + vec2i(-1, 0));
-  var N = load_state(S0, i + vec2i(0, -1));
+  let edge = n - 1;
+  let base = vec2i(wid.xy * 8u) - 1;
+  for (var k = lid; k < 100u; k += 64u) {
+    let q = clamp(base + vec2i(i32(k % 10u), i32(k / 10u)), vec2i(0), edge);
+    cont_s[k] = textureLoad(S0, q, 0);
+  }
+  workgroupBarrier();
+
+  let i = vec2i(gid.xy);
+  if (any(i >= n)) { return; }
+  let ci = (local.y + 1u) * 10u + (local.x + 1u);
+  let C = cont_s[ci];
+  let E = cont_s[ci + 1u];
+  let S = cont_s[ci + 10u];
+  var W = cont_s[ci - 1u];
+  var N = cont_s[ci - 10u];
   if (i.x == 0) { W.y = 0.0; }
   if (i.y == 0) { N.z = 0.0; }
 

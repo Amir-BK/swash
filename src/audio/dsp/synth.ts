@@ -2,7 +2,7 @@
  * The complete sound of the beach, independent of Web Audio: feed it packed
  * frames and events, render blocks of 128 stereo samples.
  */
-import { EVENT_SIZE, FRAME, FRAME_SIZE, type AudioMix } from '../protocol.ts';
+import { EVENT, EVENT_KINDS, EVENT_SIZE, FRAME, FRAME_SIZE, type AudioMix } from '../protocol.ts';
 import { BLOCK, clamp, followCoef, smoothstep } from './math.ts';
 import { Random } from './random.ts';
 import { Pose } from './spatial.ts';
@@ -12,6 +12,7 @@ import { Wind } from './wind.ts';
 import { Underwater } from './underwater.ts';
 import { Master } from './master.ts';
 import { Nature } from './nature.ts';
+import { WeatherAudio } from './weather.ts';
 
 /** Without a new frame for this long the scene is assumed to be paused and fades out. */
 const STALE_SECONDS = 1.5;
@@ -28,6 +29,8 @@ export class SwashSynth {
   private readonly master: Master;
   /** Fire and animals of the place, silent on the open beach. */
   private readonly nature: Nature;
+  /** Rain sheet, droplet patter, and spatialized rolling thunder. */
+  private readonly weather: WeatherAudio;
   private readonly left = new Float64Array(BLOCK);
   private readonly right = new Float64Array(BLOCK);
   private readonly fadeIn: number;
@@ -48,6 +51,7 @@ export class SwashSynth {
     this.master = new Master(sampleRate);
     // Drawn last from the generator, so the sounds of the beach keep their seeds.
     this.nature = new Nature(sampleRate, new Random(rng.int()));
+    this.weather = new WeatherAudio(sampleRate, new Random(rng.int()));
     this.fadeIn = followCoef(0.12, blockRate);
     this.fadeOut = followCoef(0.9, blockRate);
   }
@@ -68,6 +72,7 @@ export class SwashSynth {
     n.fireX = data[at + FRAME.fireX]; n.fireY = data[at + FRAME.fireY]; n.fireZ = data[at + FRAME.fireZ];
     n.fire = data[at + FRAME.fire];
     n.shore = data[at + FRAME.shoreDistance];
+    this.weather.rain = data[at + FRAME.rain];
     this.silence = 0;
   }
 
@@ -83,7 +88,12 @@ export class SwashSynth {
 
   /** Takes a packed event, see `packEvent`. `at` is the offset into `data`. */
   trigger(data: Float32Array, at = 0): void {
-    if (data.length >= at + EVENT_SIZE) this.events.trigger(data, at, this.pose);
+    if (data.length < at + EVENT_SIZE) return;
+    if (EVENT_KINDS[data[at + EVENT.kind] | 0] === 'thunder') {
+      this.weather.triggerThunder(this.pose, data[at + EVENT.x], data[at + EVENT.y], data[at + EVENT.z], data[at + EVENT.energy], data[at + EVENT.size]);
+      return;
+    }
+    this.events.trigger(data, at, this.pose);
   }
 
   /** Renders one block into `outL`/`outR` starting at `offset`. Never allocates. */
@@ -110,6 +120,7 @@ export class SwashSynth {
     if (surf.bubbles.render()) add(surf.bubbles.left, surf.bubbles.right, left, right);
     if (events.rings.render()) add(events.rings.left, events.rings.right, left, right);
     this.wind.render(pose, 1 - underwater.depth, left, right);
+    this.weather.render(pose, underwater.depth, left, right);
     this.nature.render(pose, 1 - underwater.depth, left, right);
     underwater.render(pose, left, right);
 

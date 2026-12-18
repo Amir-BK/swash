@@ -108,8 +108,9 @@ export class Patches {
     const reach = Math.hypot(Math.max(x, 0, -(x + size)), Math.max(z, 0, -(z + size)));
     for (const s of this.sets) {
       if (reach > s.limit || s.count >= this.max) continue;
-      s.attribute.array.set([x, z, size, level], s.count * 4);
-      s.count++;
+      const o = s.count++ * 4;
+      const a = s.attribute.array as Float32Array;
+      a[o] = x; a[o + 1] = z; a[o + 2] = size; a[o + 3] = level;
     }
   }
 

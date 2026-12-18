@@ -177,7 +177,7 @@ export class Surfaces {
   let angle = 2.0 * frame_view().z / frame_view().y;
   // Cloud formations stand in front of the rest of the sky and of the sun.
   let formed = sky_formations(data, formations, cirrusSmp, d);
-  let c = (sky_background(view, cirrus, data, smp, cirrusSmp, d, angle) + sky_sun(cirrus, data, cirrusSmp, d, angle)) * formed.a + formed.rgb;
+  let c = (sky_background(view, cirrus, data, smp, cirrusSmp, d, angle) + sky_sun(cirrus, data, cirrusSmp, d, angle)) * formed.a + formed.rgb + sky_storm_flash(data, d, 1.0 - formed.a);
   return mat4x4f(vec4f(c, 0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
 }`, this.base)({ frame: this.frame, view: this.tex(t.skyView), cirrus, data: this.tex(t.skyData), smp: this.smp, cirrusSmp: sampler(cirrus), formations: this.tex(t.formations), pixel: fragCoord }) as Matrix;
     m.fragmentNode = outputStruct(out.element(0), out.element(1)) as never;
@@ -208,7 +208,7 @@ export class Surfaces {
     const fragment = shader(`fn solid_fragment(${surface.params}heights: texture_2d<f32>, surf: texture_2d<f32>, foam: texture_2d<f32>, damp: texture_2d<f32>, caustics: texture_2d<f32>, shadowMap: texture_depth_2d_array, occlusion: texture_2d<f32>, skyMap: texture_2d<f32>, smp: sampler,
     plane: vec4<f32>, carried: vec4<f32>, local: vec3<f32>, p: vec3<f32>, before: vec3<f32>, normal: vec3<f32>, data: vec4<f32>, pixel: vec4<f32>) -> mat4x4<f32> {
   let n = normalize(normal);
-  let wet = solid_wetness(foam, smp, p, n);
+  let wet = max(solid_wetness(foam, smp, p, n), frame_weather().z * smoothstep(-0.1, 0.55, n.y));
   let s = ${surface.name}(${surface.call}local, p, n, data, wet, pixel);
   let noise = interleaved_noise(pixel.xy, frame_grid().w);
   let c = solid_light(heights, surf, foam, caustics, shadowMap, occlusion, skyMap, smp, s, p, n, noise);

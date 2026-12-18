@@ -29,7 +29,7 @@ import { Settings, type Text } from './app/settings.ts';
 import { usePlace } from './app/sun.ts';
 import { AudioEngine } from './audio/engine.ts';
 import { usualDevice } from './ui/inputs.ts';
-import { Ui, type StatsFrame } from './ui/Ui.ts';
+import { Ui, type DebugSnapshot, type StatsFrame } from './ui/Ui.ts';
 import { sceneById } from './world/scenes/index.ts';
 
 declare global { interface Window { __ready?: boolean; __entered?: boolean; swash?: unknown } }
@@ -56,6 +56,8 @@ const settings = new Settings();
 const scene = sceneById(query.get('scene') ?? settings.get('scene'));
 // The settings show the place as it is, stored or not: picking the stored one again leaves this one.
 settings.hold('scene', scene.id);
+const weatherParam = query.get('weather');
+if (weatherParam) settings.hold('weather', weatherParam);
 // Sun and moon run as they do there, for the picture and the interface alike.
 usePlace(scene.sky);
 // Silent until a gesture unlocks it, see enableSound.
@@ -136,8 +138,19 @@ async function run(app: App, ui: Ui | null): Promise<void> {
   let starting = ui !== null;
   if (ui) {
     // The tool ring holds the controls by itself, the settings and the start screen do it here.
-    app.lock = () => starting || ui.isOpen || ui.isPaused;
+    app.lock = () => starting || ui.isOpen || ui.isPaused || ui.isDebugOpen;
     ui.attachCamera(app.photoMode);
+    ui.attachDebug({
+      strike: () => { (app.debug.strike as () => number)(); },
+      setWeather: (w) => { settings.set('weather', w); },
+      setTime: (hour) => { settings.set('time', hour); },
+      togglePause: () => { app.paused = !app.paused; },
+      rearrangeClouds: () => { app.view.formations.rearrange(); },
+      resetBeach: () => { app.reset(); },
+      toggleStats: () => { settings.set('stats', !settings.get('stats')); },
+      toggleAdaptive: () => { settings.set('dynamicResolution', !settings.get('dynamicResolution')); },
+      toggleGod: () => { settings.set('god', !settings.get('god')); },
+    });
     if (controls?.ego) {
       ui.attachPlay({
         captured: () => document.pointerLockElement === canvas,
@@ -147,18 +160,35 @@ async function run(app: App, ui: Ui | null): Promise<void> {
     } else ui.setHelp(inputMap(false));
     // A press into the scene puts the settings away; that press does nothing else. In the pause menu it goes on.
     canvas.addEventListener('pointerdown', () => {
-      if (ui.isOpen) ui.close();
+      if (ui.isDebugOpen) ui.closeDebug();
+      else if (ui.isOpen) ui.close();
       else if (ui.isPaused) void requestLock(canvas);
     });
     settings.on('quality', () => ui.toast({ de: 'Die Qualität gilt ab dem nächsten Laden der Seite.', en: 'The quality takes effect the next time the page loads.' }));
-    // Fed while hidden as well, so that T shows current values at once. A few numbers twice a second.
+    // Track rolling frame intervals for the sparkline and 1% low FPS.
+    const frameTimes: number[] = [];
+    let lastFrameAt = performance.now();
+    app.onFrame = () => {
+      const now = performance.now();
+      const dtMs = now - lastFrameAt;
+      lastFrameAt = now;
+      if (dtMs > 0 && dtMs < 500) {
+        frameTimes.push(dtMs);
+        if (frameTimes.length > 60) frameTimes.shift();
+      }
+    };
+    // Fed while hidden as well, so that T and ~ show current values at once.
     let frames = app.frames, since = performance.now();
     setInterval(() => {
       const now = performance.now();
-      ui.setStats(readout(app, app.frames - frames, now - since));
+      const count = app.frames - frames;
+      const elapsed = Math.max(1, now - since);
+      const stats = readout(app, count, elapsed);
+      ui.setStats(stats);
+      ui.setDebug(debugSnapshot(app, settings, stats, frameTimes));
       frames = app.frames;
       since = now;
-    }, 500);
+    }, 250);
   }
 
   app.start();
@@ -266,5 +296,54 @@ function readout(app: App, count: number, ms: number): StatsFrame {
         detail: !governor.enabled ? '' : target > 0 ? { de: `Ziel ${target} fps`, en: `target ${target} fps` } : { de: 'Ziel Monitor', en: 'target display' },
       },
     ],
+  };
+}
+
+function debugSnapshot(app: App, s: Settings, stats: StatsFrame, historyMs: readonly number[]): DebugSnapshot {
+  const split = app.gpuSplit;
+  const { width, height } = app.view.pixels;
+  const governor = app.governor;
+  const storm = app.view.storm;
+  const passes: { name: string; ms: number }[] = [];
+  const rawPasses = app.passTimes;
+  if (rawPasses) {
+    for (const [name, ms] of rawPasses) passes.push({ name, ms });
+    passes.sort((a, b) => b.ms - a.ms);
+  }
+  let low1Fps = stats.fps;
+  if (historyMs.length >= 5) {
+    const sorted = [...historyMs].sort((a, b) => b - a);
+    const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.02))];
+    if (p99 > 0) low1Fps = 1000 / p99;
+  }
+  return {
+    fps: stats.fps,
+    low1Fps,
+    intervalMs: stats.interval ?? (stats.fps > 0 ? 1000 / stats.fps : 0),
+    gpuMs: app.gpuTime,
+    simMs: split?.simulation,
+    picMs: split?.picture,
+    cpuMs: app.frameCpu,
+    width,
+    height,
+    scalePct: Math.round(app.view.scale * 100),
+    waterSteps: app.world.water.steps,
+    sprayAlive: app.view.spray.alive,
+    physicsBodies: app.physics.bodyCount,
+    physicsAwake: app.physics.activeCount,
+    cloudStatus: app.view.formations.status,
+    weather: s.get('weather'),
+    overcast: storm.overcast,
+    rain: storm.rain,
+    wetness: storm.wetness,
+    gust: storm.gust,
+    flashLux: storm.flashLux,
+    paused: app.paused,
+    adaptive: governor.enabled,
+    statsShown: s.get('stats'),
+    god: s.get('god'),
+    passes,
+    historyMs,
+    displayHz: governor.refresh > 0 ? Math.round(1000 / governor.refresh) : 0,
   };
 }

@@ -25,7 +25,7 @@ const TRIM: Record<SoundKind, number> = {
   'step-dry': 0.47, 'step-wet': 0.86, 'step-water': 0.8, wade: 1.05,
   dig: 0.9, pour: 1.3, dive: 0.51, surface: 0.66, ball: 0.98,
   scoop: 0.85, gush: 0.75, slosh: 0.6,
-  'sand-ball': 0.9, pail: 0.8, pat: 0.8, trickle: 0.7,
+  'sand-ball': 0.9, pail: 0.8, pat: 0.8, trickle: 0.7, thunder: 1.4,
 };
 /** Going under or coming up is heard at most this often, in seconds. */
 const CROSSING_GAP = 0.5;

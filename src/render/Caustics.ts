@@ -34,9 +34,13 @@ export class Caustics {
   private readonly pipeline: GPURenderPipeline;
   private readonly group: GPUBindGroup;
   private readonly sampler: GPUSampler;
+  private readonly view: GPUTextureView;
+  private readonly indices: GPUBuffer;
+  private cleared = false;
 
   constructor(private readonly device: GPUDevice, readonly size: number, readonly grid: number, inputs: CausticInputs) {
     this.texture = makeTexture(device, { label: 'caustics', width: size, format: 'r16float', renderable: true, storage: false });
+    this.view = this.texture.createView();
     this.params = new UniformStruct(device, 'CausticParams', {
       sun: 'vec3f', extent: 'f32', centre: 'vec2f', shear: 'vec2f', grid: 'u32', size: 'f32', seaLevel: 'f32', time: 'f32',
     });
@@ -50,9 +54,9 @@ export class Caustics {
 ${inputs.rippleCode}
 struct V { @builtin(position) pos: vec4f, @location(0) src: vec2f, @location(1) keep: f32 }
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> V {
-  let cell = vec2u((vi / 6u) % P.grid, (vi / 6u) / P.grid);
-  var corner = array<vec2u, 6>(vec2u(0, 0), vec2u(0, 1), vec2u(1, 0), vec2u(1, 0), vec2u(0, 1), vec2u(1, 1));
-  let g = vec2f(cell + corner[vi % 6u]) / f32(P.grid) - 0.5;
+  let cols = P.grid + 1u;
+  let cell = vec2u(vi % cols, vi / cols);
+  let g = vec2f(cell) / f32(P.grid) - 0.5;
   let xz = P.centre + g * P.extent;
   let uv = xz / ${DOMAIN}.0 + 0.5;
   let s = textureSampleLevel(surf, smp, uv, 0.0).xy;
@@ -88,9 +92,34 @@ struct V { @builtin(position) pos: vec4f, @location(0) src: vec2f, @location(1) 
     const res: Record<string, Resource> = { P: this.params, surf: inputs.surface, slopeTex: inputs.slope, sandTex: inputs.sandHeight, smp: this.sampler, ...inputs.rippleBindings };
     const entries = [...code.matchAll(/@group\(0\)\s*@binding\((\d+)\)\s*var(?:<[^>]+>)?\s+(\w+)/g)].map((m) => ({ binding: +m[1], resource: toBinding(res[m[2]]) }));
     this.group = device.createBindGroup({ label: 'caustics', layout: this.pipeline.getBindGroupLayout(0), entries });
+    const n = this.grid;
+    const cols = n + 1;
+    const idx = new Uint32Array(n * n * 6);
+    for (let y = 0, o = 0; y < n; y++) {
+      const row = y * cols;
+      for (let x = 0; x < n; x++) {
+        const a = row + x;
+        idx[o++] = a; idx[o++] = a + cols; idx[o++] = a + 1;
+        idx[o++] = a + 1; idx[o++] = a + cols; idx[o++] = a + cols + 1;
+      }
+    }
+    this.indices = device.createBuffer({ label: 'caustics.indices', size: idx.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(this.indices, 0, idx);
   }
 
-  encode(encoder: GPUCommandEncoder, sun: { x: number; y: number; z: number }, eye: { x: number; z: number }, time: number, seaLevel: number, profiler?: Profiler): void {
+  encode(encoder: GPUCommandEncoder, sun: { x: number; y: number; z: number }, eye: { x: number; z: number }, time: number, seaLevel: number, profiler?: Profiler, active = true): void {
+    if (!active) {
+      if (!this.cleared) {
+        const pass = encoder.beginRenderPass({
+          label: 'caustics', ...(profiler?.pass('caustics') as object),
+          colorAttachments: [{ view: this.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        });
+        pass.end();
+        this.cleared = true;
+      }
+      return;
+    }
+    this.cleared = false;
     // Snap to texels so the pattern does not crawl when the camera moves.
     const texel = this.extent / this.size;
     const half = Math.max(0, DOMAIN / 2 - this.extent / 2);
@@ -106,11 +135,12 @@ struct V { @builtin(position) pos: vec4f, @location(0) src: vec2f, @location(1) 
     this.params.set({ sun, extent: this.extent, centre: this.centre, shear: this.shear, grid: this.grid, size: this.size, seaLevel, time } as never).flush();
     const pass = encoder.beginRenderPass({
       label: 'caustics', ...(profiler?.pass('caustics') as object),
-      colorAttachments: [{ view: this.texture.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+      colorAttachments: [{ view: this.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
     });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.group);
-    pass.draw(this.grid * this.grid * 6);
+    pass.setIndexBuffer(this.indices, 'uint32');
+    pass.drawIndexed(this.grid * this.grid * 6);
     pass.end();
   }
 

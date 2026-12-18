@@ -10,7 +10,7 @@
  * -> sharpen (sharpen.wgsl, skipped at 0) -> final (bloom mix, lens, exposure, tone curve).
  */
 import type { Matrix4 } from 'three/webgpu';
-import { compileModule, Kernel } from '../../gpu/kernel.ts';
+import { compileModule, Kernel, type KernelGroup } from '../../gpu/kernel.ts';
 import type { Profiler } from '../../gpu/profiler.ts';
 import { Readback } from '../../gpu/readback.ts';
 import { UniformStruct } from '../../gpu/struct.ts';
@@ -110,6 +110,10 @@ export class Post {
   private levels = BLOOM_LEVELS;
   private reset = true;
   private readonly after: (() => void)[] = [];
+  private readonly groups = new Map<string, GPUBindGroup | KernelGroup>();
+  private readonly views = new WeakMap<GPUTexture, GPUTextureView>();
+  private readonly ids = new WeakMap<object, number>();
+  private nextId = 1;
 
   constructor(private readonly device: GPUDevice, private readonly format: GPUTextureFormat) {
     this.params = new UniformStruct(device, 'PostParams', {
@@ -153,6 +157,7 @@ ${finalCode}`);
     this.picture = makeTexture(this.device, { label: 'post.picture', width, height, format: 'rgba16float' });
     this.down = [];
     this.up = [];
+    this.groups.clear();
     for (let i = 0; i < levels; i++) {
       const w = Math.max(1, width >> (i + 1));
       const h = Math.max(1, height >> (i + 1));
@@ -160,6 +165,29 @@ ${finalCode}`);
       this.up.push(makeTexture(this.device, { label: `bloom.up${i}`, width: w, height: h, format: 'rgba16float' }));
     }
     this.reset = true;
+  }
+
+  private idOf(o: object): number {
+    let i = this.ids.get(o);
+    if (!i) this.ids.set(o, (i = this.nextId++));
+    return i;
+  }
+
+  private viewOf(t: GPUTexture): GPUTextureView {
+    let v = this.views.get(t);
+    if (!v) this.views.set(t, (v = t.createView()));
+    return v;
+  }
+
+  private bind<T extends GPUBindGroup | KernelGroup>(name: string, list: readonly object[], make: () => T): T {
+    let key = name;
+    for (let i = 0; i < list.length; i++) key += '.' + this.idOf(list[i]);
+    let g = this.groups.get(key) as T | undefined;
+    if (!g) {
+      if (this.groups.size > 128) this.groups.clear();
+      this.groups.set(key, (g = make()));
+    }
+    return g;
   }
 
   /** Forget the history, for camera cuts. */
@@ -196,10 +224,10 @@ ${finalCode}`);
     }).flush();
 
     let pass = encoder.beginComputePass({ label: 'post', ...profiler?.pass('post') });
-    k.resolve.dispatch(pass, k.resolve.group({
+    k.resolve.dispatch(pass, this.bind('res', [color, inp.depthScene, inp.depthWater, this.history.read, this.history.write, inp.motion, this.picture], () => k.resolve.group({
       P, smp, color, depthScene: inp.depthScene, depthWater: inp.depthWater, history: this.history.read, dst: this.history.write, motion: inp.motion,
       E: this.exposure, picture: this.picture,
-    }), width, height);
+    })), width, height);
     pass.end();
     this.history.swap();
     let image = this.picture;
@@ -210,16 +238,18 @@ ${finalCode}`);
       if (shot.index + 1 < shot.count) { this.reset = false; return; }
     }
     pass = encoder.beginComputePass({ label: 'post.after', ...profiler?.pass('post.after') });
-    k.meter.dispatch(pass, k.meter.group({ P, smp, color: image, E: this.exposure }), 1);
+    k.meter.dispatch(pass, this.bind('met', [image], () => k.meter.group({ P, smp, color: image, E: this.exposure })), 8, 8);
     let src = image;
     this.down.forEach((dst, i) => {
       const kernel = i === 0 ? k.bloomFirst : k.bloomDown;
-      kernel.dispatch(pass, kernel.group({ P, smp, color: src, dst }), dst.width, dst.height);
+      kernel.dispatch(pass, this.bind(`bd${i}`, [src, dst], () => kernel.group({ P, smp, color: src, dst })), dst.width, dst.height);
       src = dst;
     });
     for (let i = this.levels - 2; i >= 0; i--) {
       const coarse = i === this.levels - 2 ? this.down[i + 1] : this.up[i + 1];
-      k.bloomUp.dispatch(pass, k.bloomUp.group({ P, smp, color: coarse, history: this.down[i], dst: this.up[i] }), this.up[i].width, this.up[i].height);
+      const history = this.down[i];
+      const dst = this.up[i];
+      k.bloomUp.dispatch(pass, this.bind(`bu${i}`, [coarse, history, dst], () => k.bloomUp.group({ P, smp, color: coarse, history, dst })), dst.width, dst.height);
     }
     pass.end();
     if (look) {
@@ -234,20 +264,21 @@ ${finalCode}`);
       let sharp = this.sharp;
       if (!sharp || sharp.width !== width || sharp.height !== height) {
         sharp?.destroy();
+        this.groups.clear();
         sharp = this.sharp = makeTexture(this.device, { label: 'post.sharp', width, height, format: 'rgba16float' });
       }
       pass = encoder.beginComputePass({ label: 'sharpen', ...profiler?.pass('sharpen') });
-      k.sharpen.dispatch(pass, k.sharpen.group({ P, post_cas_src: image, post_cas_exposure: this.exposure, post_cas_dst: sharp }), width, height);
+      k.sharpen.dispatch(pass, this.bind('cas', [image, sharp], () => k.sharpen.group({ P, post_cas_src: image, post_cas_exposure: this.exposure, post_cas_dst: sharp! })), width, height);
       pass.end();
       shown = sharp;
     }
 
     const out = encoder.beginRenderPass({ label: 'post.final', ...(profiler?.pass('final') as object), colorAttachments: [{ view: target, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
     out.setPipeline(this.final);
-    out.setBindGroup(0, this.device.createBindGroup({
+    out.setBindGroup(0, this.bind('fin', [shown, this.up[0]], () => this.device.createBindGroup({
       layout: this.final.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: P.buffer } }, { binding: 1, resource: smp }, { binding: 2, resource: shown.createView() }, { binding: 3, resource: this.up[0].createView() }, { binding: 4, resource: { buffer: this.exposure } }],
-    }));
+      entries: [{ binding: 0, resource: { buffer: P.buffer } }, { binding: 1, resource: smp }, { binding: 2, resource: this.viewOf(shown) }, { binding: 3, resource: this.viewOf(this.up[0]) }, { binding: 4, resource: { buffer: this.exposure } }],
+    })));
     out.draw(3);
     out.end();
     this.reset = false;

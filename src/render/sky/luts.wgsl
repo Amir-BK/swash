@@ -292,6 +292,8 @@ fn mirror_main(@builtin(global_invocation_id) id: vec3u) {
       let low = sky_cumulus(gData, gCirrus, gCirrusSmp, dir, 4.0 / size.x);
       radiance = radiance * mix(1.0, low.a, 0.85) + low.rgb;
     }
+    let deck = sky_storm_deck(gData, gCirrus, gCirrusSmp, dir);
+    radiance = radiance * deck.a + deck.rgb;
     let formed = sky_formations(gData, gFormations, gCirrusSmp, dir);
     radiance = radiance * formed.a + formed.rgb;
   }

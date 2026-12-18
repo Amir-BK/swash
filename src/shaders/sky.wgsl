@@ -40,6 +40,8 @@ const SKY_SLOT_STARS = 21;             // brightness factor, time in seconds
 const SKY_SLOT_CUMULUS_LIGHT = 22;     // rgb illuminance of the main light at the cumulus, cover 0..1
 const SKY_SLOT_CUMULUS = 23;           // drift of the large pattern xy and of the small one zw, in tiles
 const SKY_SLOT_FORMATIONS = 24;        // x above 0 once the panorama of cloud formations is drawn
+const SKY_SLOT_STORM = 25;             // x overcast 0..1, y rain 0..1, z lightning cloud glow, w time % 3600
+const SKY_SLOT_LIGHTNING = 26;         // xyz direction toward active lightning bolt, w spread
 
 // Fair-weather cumulus: flat bases, rounded tops, kilometres of air between them and the eye. Heights in km.
 const SKY_CUMULUS_BASE = 0.9;
@@ -445,9 +447,70 @@ fn sky_formations(data: texture_2d<f32>, formations: texture_2d<f32>, smp: sampl
   // Kilometres to the cloud. The air thins with height (scale 2 km), so a ray that climbs crosses less of it.
   let far = s.b * 128.0 / max(s.a, 0.004);
   let rise = max(far * dir.y, 0.02) / 2.0;
-  let through = exp(-textureLoad(data, vec2i(SKY_SLOT_EXTINCTION, 0), 0).rgb * far * 1000.0 * (1.0 - exp(-rise)) / rise);
-  let glow = (mix(low, high, 0.35) * e.x * 0.36 + ambient * e.y * 1.5) * through;
-  return vec4f(glow, 1.0 - s.a * dot(through, vec3f(0.2126, 0.7152, 0.0722)));
+  let overcast = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0).x;
+  let sunShare = e.x * 0.36 * mix(1.0, 0.04, smoothstep(0.1, 0.85, overcast));
+  let ambTint = mix(vec3f(1.0), vec3f(0.28, 0.34, 0.44), overcast);
+  let rainExt = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0).y * 0.00004;
+  let ext = textureLoad(data, vec2i(SKY_SLOT_EXTINCTION, 0), 0).rgb + vec3f(rainExt);
+  let throughStorm = exp(-ext * far * 1000.0 * (1.0 - exp(-rise)) / rise);
+  let glow = (mix(low, high, 0.35) * sunShare + ambient * e.y * 1.5 * ambTint) * throughStorm;
+  return vec4f(glow, 1.0 - s.a * dot(throughStorm, vec3f(0.2126, 0.7152, 0.0722)));
+}
+
+// Low nimbostratus storm deck and horizon rain haze. Reuses the cirrus texture with no extra bindings.
+// rgb is light added in front of the sky behind it, a is transmittance through the storm deck.
+fn sky_storm_deck(data: texture_2d<f32>, cirrus: texture_2d<f32>, cirrusSmp: sampler, dir: vec3f) -> vec4f {
+  let storm = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0);
+  let overcast = storm.x;
+  if (overcast <= 0.001 || dir.y <= -0.02) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  let elev = max(dir.y, 0.06);
+  let mist = smoothstep(0.015, 0.22, max(dir.y, 0.0));
+  let b = SKY_PLANET_RADIUS * elev;
+  let h = 1.05;
+  let range = sqrt(b * b + h * (2.0 * SKY_PLANET_RADIUS + h)) - b;
+  let uv = dir.xz * range;
+  let t = storm.w;
+  let p0 = uv / 18.0 + vec2f(t * 0.0065, t * 0.0028);
+  let p1 = vec2f(uv.x * 0.76 - uv.y * 0.65, uv.y * 0.76 + uv.x * 0.65) / 7.2 + vec2f(t * 0.011, -t * 0.004);
+  let lod = clamp(log2(max(range * 0.25, 1.0)), 0.0, 6.0);
+  let n0 = textureSampleLevel(cirrus, cirrusSmp, p0, lod);
+  let n1 = textureSampleLevel(cirrus, cirrusSmp, p1, lod);
+  let rawBillow = clamp(n0.g * 0.58 + n1.g * 0.42 + (n1.r - 0.5) * 0.25, 0.0, 1.0);
+  let billow = mix(0.48, rawBillow, mist);
+  let darkCore = smoothstep(0.25, 0.85, billow);
+  let coverNoise = mix(0.55, n0.g, mist);
+  let cover = clamp(overcast * (0.62 + 0.5 * coverNoise + 0.25 * n1.b * mist), 0.0, 1.0);
+  // Thick slate rain-curtain band near the horizon.
+  let horizonCurtain = (1.0 - smoothstep(0.0, 0.16, max(dir.y, 0.0))) * (0.65 + 0.35 * storm.y);
+  let opacity = clamp(max(cover, overcast * horizonCurtain * 0.94), 0.0, 1.0);
+  let ambient = textureLoad(data, vec2i(SKY_SLOT_CIRRUS_AMBIENT, 0), 0).rgb;
+  let l = dot(ambient, vec3f(0.2126, 0.7152, 0.0722));
+  let slate = mix(ambient, l * vec3f(0.68, 0.76, 0.90), 0.75);
+  let zenithShade = mix(0.22, 0.42, clamp(elev * 1.4, 0.0, 1.0));
+  let relief = mix(0.68, 1.25, 1.0 - darkCore);
+  let lowLight = textureLoad(data, vec2i(SKY_SLOT_CUMULUS_LIGHT, 0), 0).rgb;
+  let towards = textureLoad(data, vec2i(SKY_SLOT_CIRRUS_DIRECTION, 0), 0).xyz;
+  let fwd = pow(max(dot(dir, towards), 0.0), 4.0) * (1.0 - overcast * 0.78) * 0.22 * mist;
+  let cloudCol = slate * zenithShade * relief * (1.0 - 0.22 * storm.y * horizonCurtain) + lowLight * fwd * (1.0 - darkCore * 0.65);
+  let mistCol = slate * 0.24 * (1.0 - 0.18 * storm.y);
+  let col = mix(mistCol, cloudCol, mist);
+  return vec4f(col * opacity, 1.0 - opacity * 0.96);
+}
+
+// Live lightning glow scattering inside the thunderhead belly. Added only in the sky pass so it never bakes into reflections.
+fn sky_storm_flash(data: texture_2d<f32>, dir: vec3f, cloudOpacity: f32) -> vec3f {
+  let storm = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0);
+  if (storm.z <= 0.0 || dir.y <= -0.02) { return vec3f(0.0); }
+  let bolt = textureLoad(data, vec2i(SKY_SLOT_LIGHTNING, 0), 0).xyz;
+  let align = max(dot(dir, bolt), 0.0);
+  let a2 = align * align;
+  let a4 = a2 * a2;
+  let a8 = a4 * a4;
+  let a16 = a8 * a8;
+  let bloom = a2 * align * 0.45 + a8 * a4 * a2 * 1.5 + a16 * a16 * a16 * 3.0;
+  let horizonFade = smoothstep(-0.02, 0.08, dir.y);
+  let spread = mix(0.28, 1.0, clamp(cloudOpacity + storm.x, 0.0, 1.0));
+  return vec3f(0.72, 0.84, 1.0) * (storm.z * bloom * spread * horizonFade);
 }
 
 // Everything behind the scene except the solar disc and the formations: sky, stars, moon, cirrus and cumulus.
@@ -459,14 +522,19 @@ fn sky_background(view: texture_2d<f32>, cirrus: texture_2d<f32>, data: texture_
   let sky = sky_radiance(view, smp, dir) * mix(1.0, cloud.a, 0.25);
   // Low cumulus hides the high cloud and what is behind it; the haze in front of it is in the sky's own light.
   let behind = sky + cloud.rgb + (sky_stars(data, dir, pixelAngle) * (1.0 - moon.a) + moon.rgb) * cloud.a;
-  return behind * mix(1.0, low.a, 0.85) + low.rgb;
+  let clear = behind * mix(1.0, low.a, 0.85) + low.rgb;
+  let deck = sky_storm_deck(data, cirrus, cirrusSmp, dir);
+  return clear * deck.a + deck.rgb;
 }
 
 // Solar disc seen through the clouds. Separate, so bloom and reflections can treat it on their own.
 fn sky_sun(cirrus: texture_2d<f32>, data: texture_2d<f32>, cirrusSmp: sampler, dir: vec3f, pixelAngle: f32) -> vec3f {
   let disc = sky_sun_disc(data, dir, pixelAngle);
   if (disc.g <= 0.0 && disc.r <= 0.0) { return vec3f(0.0); }
-  return disc * sky_cirrus(data, cirrus, cirrusSmp, dir, pixelAngle).a * sky_cumulus(data, cirrus, cirrusSmp, dir, pixelAngle).a;
+  let overcast = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0).x;
+  let cover = 1.0 - smoothstep(0.2, 0.85, overcast);
+  if (cover <= 0.0) { return vec3f(0.0); }
+  return disc * cover * sky_cirrus(data, cirrus, cirrusSmp, dir, pixelAngle).a * sky_cumulus(data, cirrus, cirrusSmp, dir, pixelAngle).a;
 }
 
 // ------------------------------------------------------------------------------------ lower hemisphere
@@ -479,5 +547,6 @@ fn sky_ground(view: texture_2d<f32>, smp: sampler, data: texture_2d<f32>, dir: v
   // Waves tilt the mirror, so a real sea reflects the sky from higher up than a flat one.
   let mirrored = normalize(vec3f(dir.x, down + 0.12, dir.z));
   let fresnel = 0.02 + 0.68 * pow(1.0 - down, 6.0);
-  return mix(ground.rgb, sky_radiance(view, smp, mirrored), fresnel * ground.w);
+  let oc = textureLoad(data, vec2i(SKY_SLOT_STORM, 0), 0).x;
+  return mix(ground.rgb * (1.0 - 0.62 * oc), sky_radiance(view, smp, mirrored) * (1.0 - 0.68 * oc), fresnel * ground.w);
 }

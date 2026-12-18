@@ -15,6 +15,7 @@ export const FRAME = {
   forwardX: 3, forwardY: 4, forwardZ: 5,
   submersion: 6, seaState: 7, wind: 8, shoreDistance: 9, dt: 10,
   daylight: 11, fauna: 12, fireX: 13, fireY: 14, fireZ: 15, fire: 16,
+  rain: 17,
   sectors: 20,
 } as const;
 export const FRAME_SIZE = FRAME.sectors + SECTOR_COUNT * SECTOR_STRIDE;
@@ -30,7 +31,7 @@ export type SoundKind = AudioEventKind;
 export const EVENT_KINDS = [
   'rock-sand', 'rock-rock', 'rock-water', 'splash', 'wade',
   'step-dry', 'step-wet', 'step-water', 'dig', 'pour', 'dive', 'surface', 'ball',
-  'scoop', 'gush', 'slosh', 'sand-ball', 'pail', 'pat', 'trickle',
+  'scoop', 'gush', 'slosh', 'sand-ball', 'pail', 'pat', 'trickle', 'thunder',
 ] as const satisfies readonly SoundKind[];
 
 /** Linear gains per layer, 1 = calibrated to the targets. */
@@ -108,6 +109,7 @@ export function packFrame(frame: AudioFrame, out: Float32Array): void {
   out[FRAME.fireY] = finite(frame.fire?.y, 0, -1e4, 1e4);
   out[FRAME.fireZ] = finite(frame.fire?.z, 0, -1e4, 1e4);
   out[FRAME.fire] = finite(frame.fire?.strength, 0, 0, 1);
+  out[FRAME.rain] = finite(frame.rain, 0, 0, 1);
   for (let i = 0; i < SECTOR_COUNT; i++) {
     const s = frame.sectors[i];
     const at = FRAME.sectors + i * SECTOR_STRIDE;
@@ -123,7 +125,7 @@ const DEFAULT_SIZE: Record<SoundKind, number> = {
   'rock-sand': 0.2, 'rock-rock': 0.15, 'rock-water': 0.15, 'splash': 0.15, 'wade': 0.3,
   'step-dry': 0.28, 'step-wet': 0.28, 'step-water': 0.28, 'dig': 0.2, 'pour': 0.2, 'dive': 0.5, 'surface': 0.4, 'ball': 0.4,
   'scoop': 0.2, 'gush': 0.05, 'slosh': 0.2,
-  'sand-ball': 0.15, 'pail': 0.24, 'pat': 0.1, 'trickle': 0.02,
+  'sand-ball': 0.15, 'pail': 0.24, 'pat': 0.1, 'trickle': 0.02, 'thunder': 1,
 };
 const DEFAULT_WETNESS: Partial<Record<SoundKind, number>> = { 'step-wet': 0.8, 'step-water': 1, 'rock-water': 1, 'splash': 1, 'wade': 1, 'dive': 1, 'surface': 1, 'scoop': 1, 'slosh': 1 };
 
@@ -136,7 +138,7 @@ export function packEvent(event: AudioEvent, out: Float32Array): boolean {
   out[EVENT.y] = finite(event.position.y, 0, -1e4, 1e4);
   out[EVENT.z] = finite(event.position.z, 0, -1e4, 1e4);
   out[EVENT.energy] = finite(event.energy, 0.5, 0, 1);
-  out[EVENT.size] = finite(event.size, DEFAULT_SIZE[event.kind], 0.005, 3);
+  out[EVENT.size] = finite(event.size, DEFAULT_SIZE[event.kind], 0.005, event.kind === 'thunder' ? 4000 : 3);
   out[EVENT.wetness] = finite(event.wetness, DEFAULT_WETNESS[event.kind] ?? 0, 0, 1);
   return true;
 }

@@ -80,6 +80,30 @@ interface Group {
   erosion?: [number, number];
 }
 export interface Weather { label: string; front: number; groups: Group[] }
+export interface WeatherProfile {
+  /** Overcast cloud deck thickness 0..1. */
+  overcast: number;
+  /** Rain intensity 0..1. */
+  rain: number;
+  /** Average lightning strikes per second. */
+  lightningRate: number;
+  /** Extra gustiness 0..1 added to the wind. */
+  gust: number;
+  /** Minimum wind speed (m/s) during this weather so storms whip up the sea. */
+  windFloor: number;
+  /** Minimum significant swell height (m) during this weather. */
+  swellFloor: number;
+  /** Dynamic sea roughness factor 0..1 (choppiness, whitecaps, crossing swell, foam, spray). */
+  sea: number;
+}
+
+export const WEATHER_PROFILES: Record<string, WeatherProfile> = {
+  clear: { overcast: 0, rain: 0, lightningRate: 0, gust: 0, windFloor: 0, swellFloor: 0, sea: 0 },
+  fair: { overcast: 0, rain: 0, lightningRate: 0, gust: 0, windFloor: 0, swellFloor: 0, sea: 0 },
+  towers: { overcast: 0.08, rain: 0, lightningRate: 0, gust: 0.05, windFloor: 4.5, swellFloor: 0, sea: 0.12 },
+  squall: { overcast: 0.62, rain: 0.48, lightningRate: 0.06, gust: 0.45, windFloor: 13.0, swellFloor: 0.72, sea: 0.58 },
+  storm: { overcast: 0.95, rain: 0.95, lightningRate: 0.16, gust: 0.85, windFloor: 18.5, swellFloor: 0.92, sea: 1.0 },
+};
 
 export const WEATHERS: Record<string, Weather> = {
   clear: { label: 'Clear', front: 0, groups: [] },
@@ -110,6 +134,15 @@ export const WEATHERS: Record<string, Weather> = {
     { cloud: 'cumulus', count: 12, dist: [15, 80], scale: [0.4, 0.9], erosion: [1.1, 1.4], density: 1.15 },
     { cloud: 'cumulus', count: 22, dist: [8, 45], scale: [0.11, 0.26], erosion: [1.6, 2], density: 1.2 },
     { cloud: 'cumulus', count: 14, dist: [1.2, 8], scale: [0.1, 0.24], erosion: [1.6, 2], density: 1.2 },
+  ] },
+  // A full thunderstorm right overhead and wrapping around the horizon: close supercell, ring of cumulonimbus,
+  // heavy mammatus belly and dense dark scud rushing low.
+  storm: { label: 'Storm', front: 30, groups: [
+    { cloud: 'supercell', count: 1, dist: [16, 22], scale: [1.5, 1.7], sector: [30, 8], density: 1.35 },
+    { cloud: 'cumulonimbus', count: 7, dist: [26, 72], scale: [1.0, 1.35], density: 1.3 },
+    { cloud: 'mammatus', count: 2, dist: [4, 14], scale: [1.2, 1.4], sector: [30, 28], density: 1.25 },
+    { cloud: 'cumulus', count: 18, dist: [10, 58], scale: [0.35, 0.85], erosion: [1.1, 1.5], density: 1.3 },
+    { cloud: 'cumulus', count: 20, dist: [0.8, 12], scale: [0.14, 0.3], erosion: [1.5, 2], density: 1.3 },
   ] },
 };
 
@@ -165,6 +198,10 @@ export class Formations {
   rounds = 0;
   /** Share of the light of sun or moon that reaches the ground, eased towards the last map Cloud Lab drew; layout in CLOUD_SHADE. */
   readonly shade = new Float32Array(CLOUD_SHADE.cells ** 2).fill(1);
+  /** True when `shade` changed and must be uploaded to Frame uniforms. */
+  shadeDirty = true;
+  /** False when every cell in `shade` is >= 0.999, letting shaders skip frame_cloud(). */
+  shadeActive = false;
   /** The weather in the sky, a key of WEATHERS, or 'single' or 'off' from the URL. */
   weather = 'off';
 
@@ -252,7 +289,21 @@ export class Formations {
     const k = 1 - Math.exp(-Math.min(now - this.shadeTime, 500) / 900);
     this.shadeTime = now;
     const { shade, shadeGoal } = this;
-    for (let i = 0; i < shade.length; i++) shade[i] += (shadeGoal[i] - shade[i]) * k;
+    let moved = false;
+    let active = false;
+    for (let i = 0; i < shade.length; i++) {
+      const d = shadeGoal[i] - shade[i];
+      if (Math.abs(d) > 1e-4) {
+        shade[i] += d * k;
+        moved = true;
+      } else if (d !== 0) {
+        shade[i] = shadeGoal[i];
+        moved = true;
+      }
+      if (shade[i] < 0.999) active = true;
+    }
+    if (moved) this.shadeDirty = true;
+    this.shadeActive = active;
     if (!this.renderer || this.busy) return;
     if (now - this.last < this.pace) return;
     this.last = now;
@@ -333,8 +384,13 @@ export class Formations {
     this.round = null;
     this.busy = true;
     // Where the formations stand between the ground and the light that casts the shadows.
-    const dark = renderer.panoShadow([...this.sky.key.direction], CLOUD_SHADE.cells, CLOUD_SHADE.near, CLOUD_SHADE.reach);
-    for (let i = 0; i < dark.length; i++) this.shadeGoal[i] = 1 - SHADE_DEPTH * dark[i] / 255;
+    if (round.items.length === 0) {
+      this.shadeGoal.fill(1);
+    } else {
+      const dark = renderer.panoShadow([...this.sky.key.direction], CLOUD_SHADE.cells, CLOUD_SHADE.near, CLOUD_SHADE.reach);
+      for (let i = 0; i < dark.length; i++) this.shadeGoal[i] = 1 - SHADE_DEPTH * dark[i] / 255;
+    }
+    this.shadeDirty = true;
     void this.upload(renderer).then(() => {
       this.drawn = round.light;
       this.rounds++;

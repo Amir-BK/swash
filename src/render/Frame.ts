@@ -43,6 +43,8 @@ const LAYOUT = {
   fireLight: 1,    // rgb illuminance at 1 m from it, 0 where none burns; w height of the flames in metres
   cloud: 256,      // shadows of the cloud formations on the ground, see CLOUD_SHADE below and frame_cloud()
   mood: 1,         // x flames 0..1, y fireflies 0..1, z glow of the plankton 0..1, w radiance a dim ground has in the sky's light now (see world/camp)
+  weather: 1,      // x overcast 0..1, y rain 0..1, z surface wetness 0..1, w cloudShadeActive (0 or 1)
+  lightning: 1,    // xyz direction to active bolt, w flash illuminance in 10 klx
 } as const;
 
 export type FrameSlot = keyof typeof LAYOUT;
@@ -99,6 +101,7 @@ export class Frame {
 }
 // Share of the light of sun or moon that the cloud formations let through to the world position p.
 fn frame_cloud(p: vec3f) -> f32 {
+  if (${at(OFFSET.weather)}.w <= 0.0) { return 1.0; }
   let q = (p.xz - ${at(OFFSET.eye)}.xz) / 1000.0;
   let r = length(q);
   let s = min(log(1.0 + r / ${near}) / ${Math.log(1 + reach / near)}, 1.0);

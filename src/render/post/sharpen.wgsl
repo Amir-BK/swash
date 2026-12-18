@@ -49,27 +49,37 @@ fn post_cas_tap(p: vec2i, m: vec2i, k: f32) -> f32 {
   return post_cas_squash(post_cas_luma(textureLoad(post_cas_src, clamp(p, vec2i(0), m), 0).rgb) * k);
 }
 
+var<workgroup> cas_luma: array<f32, 100>;
+
 @compute @workgroup_size(8, 8)
-fn post_cas(@builtin(global_invocation_id) id: vec3u) {
+fn post_cas(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   let size = vec2i(textureDimensions(post_cas_src));
-  let p = vec2i(id.xy);
-  if (any(p >= size)) { return; }
   let m = size - 1;
   let k = post_cas_exposure[1];
+  let baseTile = vec2i(wid.xy * 8u) - 1;
+  for (var n = lid; n < 100u; n += 64u) {
+    let q = clamp(baseTile + vec2i(i32(n % 10u), i32(n / 10u)), vec2i(0), m);
+    cas_luma[n] = post_cas_squash(post_cas_luma(textureLoad(post_cas_src, q, 0).rgb) * k);
+  }
+  workgroupBarrier();
+
+  let p = vec2i(id.xy);
+  if (any(p >= size)) { return; }
   let centre = textureLoad(post_cas_src, p, 0);
   let xe = post_cas_luma(centre.rgb) * k;
   // Black, or no exposure yet: nothing to sharpen.
   if (!(xe > 1e-6)) { textureStore(post_cas_dst, id.xy, centre); return; }
 
-  let e = post_cas_squash(xe);
-  let b = post_cas_tap(p + vec2i(0, -1), m, k);
-  let d = post_cas_tap(p + vec2i(-1, 0), m, k);
-  let f = post_cas_tap(p + vec2i(1, 0), m, k);
-  let h = post_cas_tap(p + vec2i(0, 1), m, k);
-  let a = post_cas_tap(p + vec2i(-1, -1), m, k);
-  let c = post_cas_tap(p + vec2i(1, -1), m, k);
-  let g = post_cas_tap(p + vec2i(-1, 1), m, k);
-  let i = post_cas_tap(p + vec2i(1, 1), m, k);
+  let ci = (local.y + 1u) * 10u + (local.x + 1u);
+  let e = cas_luma[ci];
+  let b = cas_luma[ci - 10u];
+  let d = cas_luma[ci - 1u];
+  let f = cas_luma[ci + 1u];
+  let h = cas_luma[ci + 10u];
+  let a = cas_luma[ci - 11u];
+  let c = cas_luma[ci - 9u];
+  let g = cas_luma[ci + 9u];
+  let i = cas_luma[ci + 11u];
 
   // Extremes of the eight neighbours, of the cross and of the whole 3 x 3 (both with the centre).
   let crossLow = min(min(b, d), min(f, h));

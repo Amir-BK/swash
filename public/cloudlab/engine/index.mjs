@@ -220,8 +220,8 @@ export async function createCloudRenderer(canvas){
     gl.viewport(0,0,w,h);
     if(panoMode){
       // Clear air around the formation, then only its part of the panorama is traced.
-      if(sequence===0)for(const t of targets){gl.bindFramebuffer(F,t.fb);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}
       if(scissor){gl.enable(gl.SCISSOR_TEST);gl.scissor(...scissor);}
+      if(sequence===0)for(const t of targets){gl.bindFramebuffer(F,t.fb);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}
     }
     bind(4,T,read.tex);
     gl.bindFramebuffer(F,write.fb);
@@ -364,7 +364,7 @@ void main(){
   }
   frag=vec4(dark);
 }`,'Shade');
-  let shadeTarget=null,shadeSize=0;
+  let shadeTarget=null,shadeSize=0,shadeRgba=null,shadeOut=null;
   function panoShadow(sun,n=32,near=.15,reach=40){
     if(shadeSize!==n){
       const fb=make('Framebuffer'),tex=texture(7,T,false);
@@ -372,22 +372,42 @@ void main(){
       gl.bindFramebuffer(F,fb);
       gl.framebufferTexture2D(F,gl.COLOR_ATTACHMENT0,T,tex,0);
       shadeTarget=fb;shadeSize=n;
+      shadeRgba=new Uint8Array(n*n*4);
+      shadeOut=new Uint8Array(n*n);
     }
     bind(6,T,acc[cur].tex);
     gl.bindFramebuffer(F,shadeTarget);
     gl.viewport(0,0,n,n);
     shade({source:6,resolution:[n,n],sun,range:[near,reach]});
     triangle();
-    const rgba=new Uint8Array(n*n*4),out=new Uint8Array(n*n);
-    gl.readPixels(0,0,n,n,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.readPixels(0,0,n,n,gl.RGBA,gl.UNSIGNED_BYTE,shadeRgba);
     gl.bindFramebuffer(F,null);
-    for(let i=0;i<out.length;i++)out[i]=rgba[i*4];
-    return out;
+    for(let i=0;i<shadeOut.length;i++)shadeOut[i]=shadeRgba[i*4];
+    return shadeOut;
   }
   function panoAdd(it,{samples=3,time=0,quality=1}={}){
     const w=canvas.width,h=canvas.height;
     const scissor=panoBox(it);
     for(let i=0;i<samples;i++)draw(it.options,it.camera,time,{quality,accumulate:i!==0,history:1,pano:true,scissor,scale:it.scale??1});
+    if(scissor){
+      const [x0,y0,sw,sh]=scissor;
+      const x1=x0+sw,y1=y0+sh;
+      gl.disable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER,acc[cur].fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,acc[1-cur].fb);
+      gl.blitFramebuffer(x0,y0,x1,y1,x0,y0,x1,y1,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+      bind(5,T,lastWrite.tex);
+      bind(6,T,acc[1-cur].tex);
+      gl.bindFramebuffer(F,acc[cur].fb);
+      gl.viewport(0,0,w,h);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(x0,y0,sw,sh);
+      compose({nearTex:5,farTex:6,resolution:[w,h]});
+      triangle();
+      gl.disable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(F,null);
+      return;
+    }
     bind(5,T,lastWrite.tex);
     bind(6,T,acc[cur].tex);
     gl.bindFramebuffer(F,acc[1-cur].fb);

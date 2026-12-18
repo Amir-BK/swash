@@ -44,6 +44,7 @@ const NAMES: Record<string, Entry> = {
   equal: { de: '´', en: '=' },
   comma: both(','),
   period: both('.'),
+  backquote: { de: '^', en: '~' },
   numpadadd: both('Num +'),
   numpadsubtract: both('Num −'),
 };

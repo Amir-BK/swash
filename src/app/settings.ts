@@ -38,13 +38,14 @@ export const SETTINGS = {
   weather: { kind: 'choice', group: 'light', label: { de: 'Wetter', en: 'Weather' }, value: 'towers', options: [
     { id: 'clear', label: { de: 'Klar', en: 'Clear' } }, { id: 'fair', label: { de: 'Heiter', en: 'Fair' } },
     { id: 'towers', label: { de: 'Quelltürme', en: 'Towers' } }, { id: 'squall', label: { de: 'Böenfront', en: 'Squall' } },
+    { id: 'storm', label: { de: 'Gewitter', en: 'Storm' } },
   ] } as ChoiceDef,
   exposure: { kind: 'range', group: 'light', label: { de: 'Belichtung', en: 'Exposure' }, value: 0, min: -2, max: 2, step: 0.1, unit: 'EV', format: signed, advanced: true } as RangeDef,
 
-  swellHeight: { kind: 'range', group: 'sea', label: { de: 'Wellenhöhe', en: 'Wave height' }, value: 0.42, min: 0, max: 1, step: 0.01, unit: 'm' } as RangeDef,
+  swellHeight: { kind: 'range', group: 'sea', label: { de: 'Wellenhöhe', en: 'Wave height' }, value: 0.42, min: 0, max: 1.25, step: 0.01, unit: 'm' } as RangeDef,
   swellPeriod: { kind: 'range', group: 'sea', label: { de: 'Wellenabstand', en: 'Wave period' }, value: 7.7, min: 4, max: 10, step: 0.1, unit: 's' } as RangeDef,
   swellAngle: { kind: 'range', group: 'sea', label: { de: 'Wellenrichtung', en: 'Wave direction' }, value: -9, min: -40, max: 40, step: 1, unit: '°', advanced: true } as RangeDef,
-  wind: { kind: 'range', group: 'sea', label: { de: 'Wind', en: 'Wind' }, value: 3.2, min: 0, max: 14, step: 0.1, unit: 'm/s' } as RangeDef,
+  wind: { kind: 'range', group: 'sea', label: { de: 'Wind', en: 'Wind' }, value: 3.2, min: 0, max: 24, step: 0.1, unit: 'm/s' } as RangeDef,
   windAngle: { kind: 'range', group: 'sea', label: { de: 'Windrichtung', en: 'Wind direction' }, value: 60, min: 0, max: 360, step: 5, unit: '°', advanced: true } as RangeDef,
   tide: { kind: 'range', group: 'sea', label: { de: 'Wasserstand', en: 'Tide' }, value: 0, min: -0.5, max: 0.5, step: 0.01, unit: 'm', format: (v: number) => (v > 0 ? `+${v.toFixed(2)}` : v.toFixed(2)) } as RangeDef,
 
@@ -93,6 +94,7 @@ export const PRESETS: { id: string; label: Text; values: Partial<Values> }[] = [
   { id: 'morning', label: { de: 'Stiller Morgen', en: 'Still morning' }, values: { time: 7.6, haze: 0.5, clouds: 0.2, weather: 'fair', swellHeight: 0.16, swellPeriod: 5.5, wind: 1.5 } },
   { id: 'noon', label: { de: 'Mittagsruhe', en: 'Midday calm' }, values: { time: 12.5, haze: 0.15, clouds: 0.05, weather: 'fair', swellHeight: 0.26, swellPeriod: 5.5, wind: 3 } },
   { id: 'surf', label: { de: 'Brandung', en: 'Surf' }, values: { time: 16.4, haze: 0.45, clouds: 0.5, weather: 'squall', swellHeight: 0.8, swellPeriod: 8, wind: 9 } },
+  { id: 'storm', label: { de: 'Gewittersturm', en: 'Thunderstorm' }, values: { time: 16.0, haze: 0.62, clouds: 0.7, weather: 'storm', swellHeight: 0.92, swellPeriod: 8.4, wind: 18.5 } },
   { id: 'night', label: { de: 'Mondnacht', en: 'Moonlight' }, values: { time: 22.5, haze: 0.25, clouds: 0.15, weather: 'fair', swellHeight: 0.35, swellPeriod: 7, wind: 3 } },
 ];
 

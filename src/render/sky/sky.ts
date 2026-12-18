@@ -93,8 +93,9 @@ export interface SkyAmbient {
 const SLOT = {
   sunDirection: 0, sunIlluminance: 1, moonDirection: 2, moonIlluminance: 3, spaceSun: 4, spaceMoon: 5, irradiance: 6, extinction: 15,
   ground: 16, cirrus: 17, cirrusLight: 18, cirrusAmbient: 19, cirrusDirection: 20, stars: 21, cumulusLight: 22, cumulus: 23, formations: 24,
+  storm: 25, lightning: 26,
 } as const;
-const SLOTS = 25;
+const SLOTS = 27;
 /** Kilometres per repeat and height of the middle of the layer, see SKY_CUMULUS_* in sky.wgsl. */
 const CUMULUS_TILES = [26, 9.5];
 const CUMULUS_HEIGHT = 1.4;
@@ -156,6 +157,14 @@ export class Sky {
   private framesSinceClouds = 0;
   /** Cloud formations stand in the sky (formations.ts): they take the place of the low cumulus. */
   private formed = false;
+  /** Live storm state for the overcast ceiling and lightning cloud-belly glow. */
+  private stormOvercast = 0;
+  private stormRain = 0;
+  private stormFlash = 0;
+  private stormBolt: Vec3Tuple = [0, 0.3, -1];
+  private reflectedOvercast = 0;
+  private reflectedRain = 0;
+  private stormTime = 0;
 
   constructor(private readonly device: GPUDevice, options: { params?: Partial<SkyParams>; reflectionSize?: 256 | 512 | 1024 } = {}) {
     this.tables = new SkyTables(device, options.reflectionSize ?? 512);
@@ -236,9 +245,9 @@ export class Sky {
   /** Records the pending GPU work. Returns false when there was none. */
   encode(encoder: GPUCommandEncoder, profiler?: Profiler): boolean {
     const { tables, roughPending } = this;
-    if (this.clouded) {
+    if (this.clouded || this.stormOvercast > 0.001) {
       tables.encodeCirrusPattern(encoder, profiler);
-      if (++this.framesSinceClouds >= CLOUD_INTERVAL && !roughPending.length) this.sharpPending = true;
+      if (this.clouded && ++this.framesSinceClouds >= CLOUD_INTERVAL && !roughPending.length) this.sharpPending = true;
     }
     if (!this.airPending && !this.viewPending && !this.sharpPending && !roughPending.length) return false;
     if (this.airPending) tables.encodeAir(encoder, profiler);
@@ -268,6 +277,36 @@ export class Sky {
     this.data[SLOT.cumulusLight * 4 + 3] = 0;
     this.applyTime();
     this.sharpPending = true;
+  }
+
+  /** Updates overcast storm deck, rain mist, and live lightning glow in the clouds. */
+  setStorm(overcast: number, rain: number, flashGlow: number, boltDir: readonly [number, number, number]): void {
+    const o = Math.min(1, Math.max(0, overcast));
+    const r = Math.min(1, Math.max(0, rain));
+    const f = Math.max(0, flashGlow);
+    const t = this.current.time % 3600;
+    const changed =
+      Math.abs(o - this.stormOvercast) > 1e-4 ||
+      Math.abs(r - this.stormRain) > 1e-4 ||
+      Math.abs(f - this.stormFlash) > 1e-4 ||
+      (o > 0.001 && Math.abs(t - this.stormTime) > 0.01) ||
+      Math.abs(boltDir[0] - this.stormBolt[0]) > 1e-4 ||
+      Math.abs(boltDir[1] - this.stormBolt[1]) > 1e-4 ||
+      Math.abs(boltDir[2] - this.stormBolt[2]) > 1e-4;
+    if (!changed) return;
+    this.stormOvercast = o;
+    this.stormRain = r;
+    this.stormFlash = f;
+    this.stormTime = t;
+    this.stormBolt = [boltDir[0], boltDir[1], boltDir[2]];
+    this.slot(SLOT.storm, [o, r, f], t);
+    this.slot(SLOT.lightning, this.stormBolt, 1);
+    this.device.queue.writeTexture({ texture: this.tables.data, origin: [SLOT.storm, 0] }, this.data.subarray(SLOT.storm * 4, SLOTS * 4), {}, [2, 1]);
+    if (Math.abs(o - this.reflectedOvercast) > 0.025 || Math.abs(r - this.reflectedRain) > 0.025) {
+      this.reflectedOvercast = o;
+      this.reflectedRain = r;
+      this.sharpPending = true;
+    }
   }
 
   /** Whether any cloud drifts across the sky. */

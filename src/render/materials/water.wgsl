@@ -140,6 +140,28 @@ fn water_vertex(surf: texture_2d<f32>, heights: texture_2d<f32>, farMap: texture
   return vec3f(xz.x + shift.x, mix(far, near, k) + d.y + lift, xz.y + shift.y);
 }
 
+// Expanding concentric raindrop ripples across the water surface, pure ALU (no extra textures or samplers).
+fn water_rainRipples(xz: vec2f, time: f32, rain: f32) -> vec2f {
+  var slope = vec2f(0.0);
+  for (var layer = 0; layer < 3; layer++) {
+    let fl = f32(layer);
+    let scale = 1.7 + fl * 0.65;
+    let p = xz * scale + vec2f(fl * 13.7, fl * 7.3);
+    let cell = floor(p);
+    let h = hash22(cell + vec2f(fl * 31.1, fl * 17.9));
+    let period = 0.68 + 0.36 * h.x;
+    let t = fract(time / period + h.y);
+    let centre = cell + 0.22 + 0.56 * h;
+    let d = p - centre;
+    let r = length(d);
+    let front = t * 0.44;
+    let ring = sin((r - front) * 58.0) * exp(-abs(r - front) * 18.0) * (1.0 - t) * smoothstep(0.0, 0.08, t);
+    let mask = step(1.0 - (0.35 + 0.65 * rain), fract(h.x * 11.7 + h.y * 5.3 + floor(time / period + h.y) * 0.37));
+    slope += d / max(r, 1e-4) * (ring * mask * (0.045 + 0.055 * rain));
+  }
+  return slope;
+}
+
 fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: texture_2d<f32>, foamTex: texture_2d<f32>, drift: texture_2d<f32>,
     lace: texture_2d<f32>, raft: texture_2d<f32>, dome: texture_2d<f32>, response: texture_2d<f32>,
     scene: texture_2d<f32>, sceneDepth: texture_depth_2d, flow: texture_2d<f32>, oceanSlope: texture_2d_array<f32>, shadowMap: texture_depth_2d_array, occlusion: texture_2d<f32>, skyMap: texture_2d<f32>,
@@ -172,12 +194,23 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   let waves = ocean_slope(oceanSlope, oceanSmp, w, dx, dy, keepWaves, frame_tail());
   // Rings and foam where spray came down. Foam is stiff: rings hardly show in it.
   let land = spray_landing(landing, smp, w, frame_landing().xyz);
-  let slope = s.slope + waves.slope + land.xy * (1.0 - 0.8 * clamp(fo.density, 0.0, 1.0));
+  let rain = frame_weather().y;
+  var rainSlope = vec2f(0.0);
+  if (rain > 0.01 && dist < 22.0 && s.depth > 0.002 && fo.density < 0.85) {
+    let rf = smoothstep(22.0, 9.0, dist) * smoothstep(0.002, 0.015, s.depth);
+    rainSlope = water_rainRipples(w, frame_eye().w, rain) * rf;
+  }
+  let slope = s.slope + waves.slope + (land.xy + rainSlope) * (1.0 - 0.8 * clamp(fo.density, 0.0, 1.0));
   let N = normalize(vec3f(-slope.x, 1.0, -slope.y));
   // The water's own shadow takes the sun away, the ground below keeps the light of the sky.
   var shade = 1.0;
-  if (dist < 80.0 && s.k > 0.0) { shade = mix(1.0, water_shade(surf, smp, w, s.level, sun), s.k); }
-  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise) * shade * frame_cloud(p);
+  let cloud = frame_cloud(p);
+  let litKey = cloud > 0.0 && max(E.r, max(E.g, E.b)) > 1e-5;
+  if (litKey && dist < 80.0 && s.k > 0.0) { shade = mix(1.0, water_shade(surf, smp, w, s.level, sun), s.k); }
+  var vis = 0.0;
+  if (litKey) {
+    vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, N, noise) * shade * cloud;
+  }
   let shadeGround = mix(0.37, 1.0, shade);
 
   // The draining film on the sand already mirrors the sky; here it also gets to see the stones.
@@ -289,6 +322,10 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
     }
     let glitter = min(ocean_glitter(V, sun, slope, variance) * frame_look().x, 4.0e3);
     col = body * mirror.transmitted + ra * mirror.a.w + rb * mirror.b.w + E * vis * glitter;
+    let bolt = frame_lightning();
+    if (bolt.w > 0.0) {
+      col += vec3f(0.76, 0.86, 1.0) * (bolt.w * 2.8) * min(ocean_glitterOf(V, bolt.xyz, slope, variance, 0.003) * frame_look().x, 4.0e3);
+    }
     // A campfire on the beach (world/camp) glitters on the water as the sun does: its flames are drawn after the
     // water and are not in the picture it mirrors. A body of flames about half a metre across.
     let fire = frame_fireLight();

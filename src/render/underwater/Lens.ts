@@ -1,6 +1,6 @@
 /** Water on the lens: film, running drops and mist. See lens.wgsl. */
 import type { PerspectiveCamera } from 'three/webgpu';
-import { compileModule, Kernel, toBinding, type Resource } from '../../gpu/kernel.ts';
+import { compileModule, Kernel, toBinding, type KernelGroup, type Resource } from '../../gpu/kernel.ts';
 import type { Profiler } from '../../gpu/profiler.ts';
 import { UniformStruct } from '../../gpu/struct.ts';
 import { makeTexture, PingPong } from '../../gpu/textures.ts';
@@ -42,6 +42,10 @@ export class Lens {
   private out: GPUTexture | null = null;
   private running = false;
   private noisy = false;
+  private readonly groups = new Map<string, GPUBindGroup | KernelGroup>();
+  private readonly views = new WeakMap<GPUTexture, GPUTextureView>();
+  private readonly ids = new WeakMap<object, number>();
+  private nextId = 1;
 
   constructor(private readonly device: GPUDevice, private readonly frame: UnderFrame, private readonly medium: Medium) {
     this.params = new UniformStruct(device, 'LensFrame', {
@@ -113,10 +117,36 @@ export class Lens {
       this.kernels.makeNoise.dispatch(pass, this.kernels.makeNoise.group({ dst: this.noise }), this.noise.width, this.noise.height);
     }
     for (let i = 0; i < steps; i++) {
-      this.kernels.filmStep.dispatch(pass, this.kernels.filmStep.group({ G: this.params, smp: this.smp, rep: this.rep, lineTex: this.medium.line, noiseTex: this.noise, film: this.film.read, dst: this.film.write }), ...FILM);
+      const film = this.film.read;
+      const dst = this.film.write;
+      const g = this.bind('filmStep', [film, dst], () => this.kernels.filmStep.group({ G: this.params, smp: this.smp, rep: this.rep, lineTex: this.medium.line, noiseTex: this.noise, film, dst }));
+      this.kernels.filmStep.dispatch(pass, g, ...FILM);
       this.film.swap();
     }
     pass.end();
+  }
+
+  private idOf(o: object): number {
+    let i = this.ids.get(o);
+    if (!i) this.ids.set(o, (i = this.nextId++));
+    return i;
+  }
+
+  private viewOf(t: GPUTexture): GPUTextureView {
+    let v = this.views.get(t);
+    if (!v) this.views.set(t, (v = t.createView()));
+    return v;
+  }
+
+  private bind<T extends GPUBindGroup | KernelGroup>(name: string, list: readonly object[], make: () => T): T {
+    let key = name;
+    for (let i = 0; i < list.length; i++) key += '.' + this.idOf(list[i]);
+    let g = this.groups.get(key) as T | undefined;
+    if (!g) {
+      if (this.groups.size > 128) this.groups.clear();
+      this.groups.set(key, (g = make()));
+    }
+    return g;
   }
 
   private fit(width: number, height: number): void {
@@ -133,6 +163,7 @@ export class Lens {
     this.blurred?.destroy();
     this.field?.destroy();
     this.out = this.blurred = this.field = null;
+    this.groups.clear();
   }
 
   /** Returns the picture seen through the wet glass. */
@@ -142,11 +173,11 @@ export class Lens {
     const field = this.field!;
     const blurred = this.blurred!;
     const count = drops.write(device, this.dropBuffer);
-    const splat = encoder.beginRenderPass({ label: 'under.drops', ...(profiler?.pass('under.drops') as object), colorAttachments: [{ view: field.write.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
+    const splat = encoder.beginRenderPass({ label: 'under.drops', ...(profiler?.pass('under.drops') as object), colorAttachments: [{ view: this.viewOf(field.write), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
     if (count > 0) {
       const at = (binding: number, r: Resource) => ({ binding, resource: toBinding(r) });
       splat.setPipeline(this.splat);
-      splat.setBindGroup(0, device.createBindGroup({ layout: this.splat.getBindGroupLayout(0), entries: [at(1, this.params), at(3, rep), at(6, this.noise), at(8, this.dropBuffer)] }));
+      splat.setBindGroup(0, this.bind('splat', [this.noise], () => device.createBindGroup({ layout: this.splat.getBindGroupLayout(0), entries: [at(1, this.params), at(3, rep), at(6, this.noise), at(8, this.dropBuffer)] })));
       splat.draw(6, count);
     }
     splat.end();
@@ -155,11 +186,19 @@ export class Lens {
     const pass = encoder.beginComputePass({ label: 'under.lens', ...profiler?.pass('under.lens') });
     const { width, height } = field.read;
     for (const name of ['height', 'slopes', 'spreadX', 'spreadY'] as const) {
-      k[name].dispatch(pass, k[name].group({ G: this.params, smp, rep, film: this.film.read, noiseTex: this.noise, field: field.read, dst: field.write }), width, height);
+      const film = this.film.read;
+      const fRead = field.read;
+      const fWrite = field.write;
+      k[name].dispatch(pass, this.bind(name, [film, fRead, fWrite], () => k[name].group({ G: this.params, smp, rep, film, noiseTex: this.noise, field: fRead, dst: fWrite })), width, height);
       field.swap();
     }
-    for (let i = 0; i < MIPS; i++) k.shrink.dispatch(pass, k.shrink.group({ smp, image: i === 0 ? image : this.levels[i - 1], dst: this.levels[i] }), Math.max(1, blurred.width >> i), Math.max(1, blurred.height >> i));
-    k.lens.dispatch(pass, k.lens.group({ F: this.frame, G: this.params, smp, lineTex: this.medium.line, field: field.read, image, blurred, dst: this.out! }), image.width, image.height);
+    for (let i = 0; i < MIPS; i++) {
+      const src = i === 0 ? image : this.levels[i - 1];
+      const dst = this.levels[i];
+      k.shrink.dispatch(pass, this.bind(`sh${i}`, [src, dst], () => k.shrink.group({ smp, image: src, dst })), Math.max(1, blurred.width >> i), Math.max(1, blurred.height >> i));
+    }
+    const fRead = field.read;
+    k.lens.dispatch(pass, this.bind('lens', [fRead, image, blurred, this.out!], () => k.lens.group({ F: this.frame, G: this.params, smp, lineTex: this.medium.line, field: fRead, image, blurred, dst: this.out! })), image.width, image.height);
     pass.end();
     return this.out!;
   }

@@ -23,7 +23,12 @@ fn solid_light(heights: texture_2d<f32>, surf: texture_2d<f32>, foam: texture_2d
   let V = normalize(frame_eye().xyz - p);
   let N = s.normal;
   let light = water_light(surf, foam, caustics, smp, p);
-  let vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, outward, noise) * smoothstep(-0.02, 0.12, dot(outward, sun)) * frame_cloud(p);
+  let facing = smoothstep(-0.02, 0.12, dot(outward, sun));
+  let cloud = frame_cloud(p);
+  var vis = 0.0;
+  if (facing > 0.0 && cloud > 0.0 && max(E.r, max(E.g, E.b)) > 1e-5) {
+    vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, p, outward, noise) * facing * cloud;
+  }
   let under = smoothstep(0.0, 0.02, light.depth);
   let flat = normalize(vec3f(sun.x, 1.333 * sqrt(max(1.0 - (1.0 - sun.y * sun.y) / 1.777, 0.0)), sun.z));
   let L = normalize(mix(sun, flat, under));

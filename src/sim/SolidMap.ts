@@ -26,7 +26,9 @@ override RESTS = false;
 export class SolidMap {
   /** rgba16float: r = top, a = bottom. Empty cells hold -1000 and +1000. */
   readonly texture: GPUTexture;
+  private readonly textureView: GPUTextureView;
   private readonly fixed: GPUTexture;
+  private readonly fixedView: GPUTextureView;
   private readonly pipelines: { free: GPURenderPipeline; rests: GPURenderPipeline };
   private readonly group: GPUBindGroup;
   private fixedVersion = -1;
@@ -35,7 +37,9 @@ export class SolidMap {
   constructor(private readonly device: GPUDevice, readonly size: number, private readonly pool: BodyPool) {
     const desc = { width: size, format: 'rgba16float' as const, renderable: true };
     this.texture = makeTexture(device, { ...desc, label: 'solids' });
+    this.textureView = this.texture.createView();
     this.fixed = makeTexture(device, { ...desc, label: 'solids.fixed' });
+    this.fixedView = this.fixed.createView();
     const module = compileModule(device, 'solids', CODE);
     const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }] });
     const pipeline = (rests: boolean): GPURenderPipeline => device.createRenderPipeline({
@@ -51,10 +55,10 @@ export class SolidMap {
     this.group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: pool.matrices } }] });
   }
 
-  private draw(encoder: GPUCommandEncoder, target: GPUTexture, fixed: boolean, clear: boolean, profiler?: Profiler): void {
+  private draw(encoder: GPUCommandEncoder, view: GPUTextureView, fixed: boolean, clear: boolean, profiler?: Profiler): void {
     const pass = encoder.beginRenderPass({
       label: 'solids', ...(profiler?.pass('solids') as object),
-      colorAttachments: [{ view: target.createView(), loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: [-1000, 0, 0, 1000] }],
+      colorAttachments: [{ view, loadOp: clear ? 'clear' : 'load', storeOp: 'store', clearValue: [-1000, 0, 0, 1000] }],
     });
     pass.setBindGroup(0, this.group);
     this.pool.bindGeometry(pass);
@@ -69,12 +73,12 @@ export class SolidMap {
     const moving = this.pool.bodies.some((b) => !b.fixed && b.visible);
     const refresh = this.fixedVersion !== this.pool.fixedVersion;
     if (refresh) {
-      this.draw(encoder, this.fixed, true, true);
+      this.draw(encoder, this.fixedView, true, true);
       this.fixedVersion = this.pool.fixedVersion;
     }
     if (!moving && !this.hadMoving && !refresh) return;
     encoder.copyTextureToTexture({ texture: this.fixed }, { texture: this.texture }, [this.size, this.size]);
-    if (moving) this.draw(encoder, this.texture, false, false, profiler);
+    if (moving) this.draw(encoder, this.textureView, false, false, profiler);
     this.hadMoving = moving;
   }
 }

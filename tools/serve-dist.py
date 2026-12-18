@@ -11,6 +11,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store'); super().end_headers()
     def log_message(self, *a): pass
-if not os.path.isfile(os.path.join(ROOT, 'index.html')): sys.exit('No build in dist/: run .\\Dev-Container.ps1 npx vite build --configLoader native')
+if not os.path.isfile(os.path.join(ROOT, 'index.html')): sys.exit('No build in dist/: run npm run build')
 print('http://127.0.0.1:%d/' % PORT, flush=True)
 http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()

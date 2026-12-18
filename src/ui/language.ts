@@ -92,6 +92,7 @@ export const STRINGS = {
   hide: { de: 'Oberfläche ausblenden', en: 'Hide interface' },
   hidden: { de: 'H blendet die Oberfläche wieder ein.', en: 'H brings the interface back.' },
   stats: { de: 'Messwerte ein und aus', en: 'Timings on and off' },
+  debug: { de: 'Debug-Menü ein und aus', en: 'Debug menu on and off' },
   cursor: { de: 'Cursor ein und aus', en: 'Cursor on and off' },
   cursorOff: { de: 'Cursor ausgeblendet. V zeigt ihn wieder.', en: 'Cursor hidden. V brings it back.' },
 

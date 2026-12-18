@@ -352,8 +352,13 @@ fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: text
     // the rim's wet sand drew a straight sheet of water across the dry beach there.
     state = mix(bed_farState(q.xz, p.y), state, inside);
   }
-  // Drops that came down leave wet specks.
+  // Drops that came down leave wet specks; rain wets exposed sand and adds a thin gloss film.
   state.x = max(state.x, spray_landing(landing, smp, q.xz, frame_landing().xyz).w);
+  let wetRain = frame_weather().z;
+  if (wetRain > 0.0) {
+    state.x = max(state.x, wetRain * 0.88);
+    state.y = max(state.y, wetRain * 0.32);
+  }
   // Wave ripples below, wind ripples above. The face of the beach between them is washed smooth,
   // so the two patterns never meet.
   let border = frame_sunLight().w + 0.03 * gnoise(q.xz * 0.9) + 0.012 * gnoise(q.xz * 3.7);
@@ -391,7 +396,12 @@ fn sand_fragment(heights: texture_2d<f32>, states: texture_2d<f32>, detail: text
   let smoothNormal = normalize(vec3f(-macroSlope.x, 1.0, -macroSlope.y));
   let n = normalize(vec3f(-macroSlope.x - S.slope.x, 1.0, -macroSlope.y - S.slope.y));
 
-  var vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, q, smoothNormal, noise) * frame_cloud(q);
+  let E0 = frame_sunLight().rgb;
+  let cloud = frame_cloud(q);
+  var vis = 0.0;
+  if (cloud > 0.0 && max(E0.r, max(E0.g, E0.b)) > 1e-5) {
+    vis = shadow_sun(shadowMap, frame_shadow0(), frame_shadow1(), frame_shadow().xy, q, smoothNormal, noise) * cloud;
+  }
   var open = mix(1.0, sample_smooth(occlusion, smp, domain_uv(q.xz)).x, inside);
   var glow = 0.0;
   if (dist < 45.0 && inside > 0.0) {

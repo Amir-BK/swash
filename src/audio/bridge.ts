@@ -108,6 +108,8 @@ export interface Hearing {
   swellHeight: number;
   /** Wind setting, m/s. */
   wind: number;
+  /** Rain intensity 0..1. */
+  rain?: number;
   /** Height of the calm sea, the tide setting (`world.water.seaLevel`). */
   seaLevel: number;
   /** 0 above water .. 1 ears under, from the controls when they exist; otherwise from the eye height. */
@@ -153,6 +155,7 @@ export class AudioBridge {
     f.sectors = h.sectors as SurfSector[];
     f.seaState = h.swellHeight;
     f.wind = h.wind;
+    f.rain = h.rain;
     f.submersion = h.submersion ?? smooth((h.seaLevel - p.y) / UNDER);
     f.shoreDistance = h.shoreDistance ?? this.shore?.at(p.x, p.z, h.seaLevel) ?? UNKNOWN_SHORE;
     f.daylight = h.daylight;

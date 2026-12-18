@@ -138,13 +138,14 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
 // written in this frame is kept in (the one used before this meter changes it).
 @group(0) @binding(8) var<storage, read_write> E: array<f32>;
 
-@compute @workgroup_size(1)
-fn meter() {
-  E[4] = E[1];
+var<workgroup> meter_acc: array<vec2f, 64>;
+
+@compute @workgroup_size(8, 8)
+fn meter(@builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   var sum = 0.0;
   var weight = 0.0;
-  for (var y = 0; y < 32; y++) {
-    for (var x = 0; x < 56; x++) {
+  for (var y = i32(local.y); y < 32; y += 8) {
+    for (var x = i32(local.x); x < 56; x += 8) {
       let at = (vec2f(f32(x), f32(y)) + 0.5) / vec2f(56.0, 32.0);
       // Only the frame of the photo counts; without a photo the frame is the whole picture.
       let uv = P.frame.xy + at * P.frame.zw;
@@ -156,7 +157,15 @@ fn meter() {
       weight += w;
     }
   }
-  let mean = sum / weight;
+  meter_acc[lid] = vec2f(sum, weight);
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride >>= 1u) {
+    if (lid < stride) { meter_acc[lid] += meter_acc[lid + stride]; }
+    workgroupBarrier();
+  }
+  if (lid != 0u) { return; }
+  E[4] = E[1];
+  let mean = meter_acc[0].x / max(meter_acc[0].y, 1e-6);
   // Follow brightness only partly: dusk should still feel darker than noon.
   let wanted = P.key + P.ev - mean * P.adapt - (1.0 - P.adapt) * P.anchor;
   if (P.reset != 0u || E[0] == 0.0) { E[0] = wanted; }
@@ -217,20 +226,26 @@ fn box13(t: texture_2d<f32>, uv: vec2f, px: vec2f, firstPass: bool) -> vec3f {
 
 @compute @workgroup_size(8, 8)
 fn bloomFirst(@builtin(global_invocation_id) id: vec3u) {
-  let n = vec2f(textureDimensions(dst));
+  let dim = textureDimensions(dst);
+  if (any(id.xy >= dim)) { return; }
+  let n = vec2f(dim);
   let px = 1.0 / vec2f(textureDimensions(color));
   textureStore(dst, id.xy, vec4f(min(box13(color, (vec2f(id.xy) + 0.5) / n, px, true), vec3f(4.0e4)), 1.0));
 }
 @compute @workgroup_size(8, 8)
 fn bloomDown(@builtin(global_invocation_id) id: vec3u) {
-  let n = vec2f(textureDimensions(dst));
+  let dim = textureDimensions(dst);
+  if (any(id.xy >= dim)) { return; }
+  let n = vec2f(dim);
   let px = 1.0 / vec2f(textureDimensions(color));
   textureStore(dst, id.xy, vec4f(box13(color, (vec2f(id.xy) + 0.5) / n, px, false), 1.0));
 }
 // color = coarser level, history = same level from the way down
 @compute @workgroup_size(8, 8)
 fn bloomUp(@builtin(global_invocation_id) id: vec3u) {
-  let n = vec2f(textureDimensions(dst));
+  let dim = textureDimensions(dst);
+  if (any(id.xy >= dim)) { return; }
+  let n = vec2f(dim);
   let uv = (vec2f(id.xy) + 0.5) / n;
   let px = 1.0 / vec2f(textureDimensions(color));
   var s = textureSampleLevel(color, smp, uv, 0.0).rgb * 4.0;

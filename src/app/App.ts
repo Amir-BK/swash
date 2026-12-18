@@ -114,8 +114,16 @@ export class App {
   private redraws = 0;
   private last = 0;
   private readonly profiler: Profiler | undefined;
-  /** Wind 10 m above the ground along x and z, m/s, as the settings have it. */
+  /** Wind 10 m above the ground along x and z, m/s, including active storm sea floors and gusts. */
   private readonly wind: [number, number] = [0, 0];
+  private effectiveWind = 3.2;
+  private effectiveSwell = 0.42;
+  private lastWind = -1;
+  private lastWindAngle = NaN;
+  private lastSwell = -1;
+  private lastPeriod = -1;
+  private lastSwellAngle = NaN;
+  private lastSea = -1;
   private readonly forward = new Vector3();
   /** Water impulses of splashes that are due later, at world time `due`. */
   private readonly later: { due: number; impulse: Impulse }[] = [];
@@ -250,6 +258,8 @@ export class App {
     // Low cumulus where the place raises them (Scene.mood.cumulus).
     view.sky.update({ cumulus: world.scene.mood?.cumulus ?? 0 });
     settings.on('*', (key) => this.apply(key), true);
+    view.storm.snap();
+    this.syncStormSea(true);
     this.photoMode = new PhotoMode({
       view, canvas, settings, device: gpu.device, quality, ground: (x, z) => physics.sample(x, z),
       simulate: (seconds) => this.simulate(seconds), settle: () => physics.probes.settled(2), relief: () => this.relief(),
@@ -270,19 +280,19 @@ export class App {
       case 'time': { const p = sunAt(s.get('time')); const m = moonAt(s.get('time')); this.setSun(p.elevation, p.azimuth, m.elevation, m.azimuth); break; }
       case 'haze': view.sky.update({ haze: s.get('haze') }); break;
       case 'clouds': view.sky.update({ clouds: s.get('clouds') }); break;
-      case 'weather': view.formations.setWeather(s.get('weather')); break;
-      case 'exposure': view.post.ev = s.get('exposure'); break;
-      case 'swellHeight': case 'swellPeriod': case 'swellAngle':
-        world.swell.set({ height: s.get('swellHeight'), period: s.get('swellPeriod'), direction: Math.PI / 2 + (s.get('swellAngle') * Math.PI) / 180 });
-        break;
-      case 'wind': case 'windAngle': {
-        const a = (s.get('windAngle') * Math.PI) / 180;
-        world.waves.setWind({ speed: Math.max(0.5, s.get('wind')), direction: a });
-        // Where the air goes, as for the waves: (cos a, sin a).
-        this.wind[0] = this.physics.engine.wind.x = s.get('wind') * Math.cos(a);
-        this.wind[1] = this.physics.engine.wind.z = s.get('wind') * Math.sin(a);
+      case 'weather': {
+        const w = s.get('weather');
+        view.formations.setWeather(w);
+        view.storm.setWeather(w);
+        this.syncStormSea(true);
         break;
       }
+      case 'exposure': view.post.ev = s.get('exposure'); break;
+      case 'swellHeight': case 'swellPeriod': case 'swellAngle':
+      case 'wind': case 'windAngle':
+      case 'foam':
+        this.syncStormSea(true);
+        break;
       case 'tide': world.water.seaLevel = world.sand.seaLevel = s.get('tide'); break;
       case 'clarity':
         view.look.scattering = 0.30 * Math.pow(1 - s.get('clarity'), 1.4) + 0.012;
@@ -292,7 +302,6 @@ export class App {
         Object.assign(view.look, WATERS[s.get('tint')] ?? WATERS.lagoon);
         view.under.optics = waterOptics(s.get('tint') as WaterTint, s.get('clarity'));
         break;
-      case 'foam': world.water.foamGain = s.get('foam'); break;
       case 'god': this.physics.god = s.get('god'); break;
       case 'caustics': view.look.caustics = view.under.causticGain = s.get('caustics'); break;
       case 'volume': this.audio?.setVolume(s.get('volume')); break;
@@ -515,6 +524,9 @@ export class App {
     return sum;
   }
 
+  /** Raw per-pass GPU timings in ms, if timestamp queries are available. */
+  get passTimes(): ReadonlyMap<string, number> | undefined { return this.profiler?.ms; }
+
   /** The GPU time split into the simulation (SIMULATION_PASSES) and the picture (all other passes), smoothed ms. */
   get gpuSplit(): { simulation: number; picture: number } | undefined {
     const ms = this.profiler?.ms;
@@ -540,6 +552,13 @@ export class App {
       this.simulate(step);
     } else if (this.photoMode.active) this.relief();
     this.view.sky.update({ time: this.world.time });
+    const storm = this.view.storm;
+    const fwd = this.view.camera.getWorldDirection(this.forward);
+    storm.update(step, this.view.camera.position, this.wind, this.view.sky.brightness, (t) => {
+      this.audio?.trigger({ kind: 'thunder', position: t.position, energy: t.energy, size: t.distance });
+    }, fwd);
+    this.syncStormSea();
+    this.view.sky.setStorm(storm.overcast, storm.rain, storm.flashSkyGlow, storm.boltDir);
     this.lightCamp(step);
     this.listen(dt, step);
     this.view.render(dt, this.profiler, step);
@@ -567,6 +586,56 @@ export class App {
       this.pinned = this.woken = false;
     }
     controls.update(dt);
+  }
+
+  /** Keeps wind, swell, foam, spray, and physics wind coupled to active storm conditions. */
+  private syncStormSea(force = false): void {
+    const { settings: s, view, world } = this;
+    const storm = this.view.storm;
+    const sea = storm.sea;
+    const baseWind = Math.max(s.get('wind'), storm.windFloor);
+    const waveWind = Math.max(0.5, baseWind);
+    const windSpeed = Math.max(0.5, baseWind * (1 + 0.25 * storm.gust));
+    const windAngle = (s.get('windAngle') * Math.PI) / 180;
+    const swellHeight = Math.max(s.get('swellHeight'), storm.swellFloor);
+    const swellPeriod = s.get('swellPeriod');
+    const swellAngle = Math.PI / 2 + (s.get('swellAngle') * Math.PI) / 180;
+
+    this.effectiveWind = windSpeed;
+    this.effectiveSwell = swellHeight;
+    // Where the air goes, as for the waves: (cos a, sin a).
+    this.wind[0] = this.physics.engine.wind.x = windSpeed * Math.cos(windAngle);
+    this.wind[1] = this.physics.engine.wind.z = windSpeed * Math.sin(windAngle);
+
+    world.water.foamGain = s.get('foam') * (1 + 0.45 * sea);
+    view.spray.surfGain = 1 + 0.65 * sea;
+
+    if (force || Math.abs(waveWind - this.lastWind) > 0.25 || Math.abs(sea - this.lastSea) > 0.02 || windAngle !== this.lastWindAngle) {
+      this.lastWind = waveWind;
+      this.lastWindAngle = windAngle;
+      world.waves.setWind({
+        speed: waveWind,
+        direction: windAngle,
+        choppiness: 1 + 0.48 * sea,
+        whitecaps: 1 + 0.9 * sea,
+        film: Math.max(0, 0.8 * (1 - sea)),
+        spread: 0.75 + 0.25 * sea,
+      });
+    }
+    if (force || Math.abs(swellHeight - this.lastSwell) > 0.012 || Math.abs(sea - this.lastSea) > 0.02 || swellPeriod !== this.lastPeriod || swellAngle !== this.lastSwellAngle) {
+      this.lastSwell = swellHeight;
+      this.lastPeriod = swellPeriod;
+      this.lastSwellAngle = swellAngle;
+      world.swell.set({
+        height: swellHeight,
+        period: swellPeriod,
+        direction: swellAngle,
+        regular: 0.9 - 0.18 * sea,
+        spreading: 25 - 14 * sea,
+        peakedness: 7 - 3 * sea,
+      });
+    }
+    this.lastSea = sea;
   }
 
   /** The time lapse moves the time of day: the settings carry it, so sun, panel and glass follow. */
@@ -599,13 +668,23 @@ export class App {
       for (const s of this.surf.sectors) if (s.distance < 4) close = Math.max(close, s.breaking);
       if (Math.random() < Math.min(1, 3 * close) * 4 * world) under.addSpray(Math.min(1, close));
     }
+    const storm = this.view.storm;
+    // Raindrops hitting the glass when above water (looking up catches more drops).
+    if (!this.paused && world > 0 && storm.rain > 0.05 && under.state.depth < -0.05) {
+      const fwd = camera.getWorldDirection(this.forward);
+      const tilt = 0.65 + 0.55 * Math.max(0, fwd.y);
+      if (Math.random() < Math.min(1, storm.rain * tilt * 3.5 * world)) under.addSpray(Math.min(0.65, storm.rain * 0.45));
+    }
     if (!ears) return;
     const camp = this.camp?.sound;
     ears.update({
       daylight: camp?.daylight, fauna: camp?.fauna, fire: camp?.fire,
       dt, position: camera.position, forward: camera.getWorldDirection(this.forward), sectors: this.surf.sectors,
       // The distant surf is as loud as the sea is high, and as near as the scene has it.
-      swellHeight: this.settings.get('swellHeight') * this.world.scene.distantSurf, wind: this.settings.get('wind'), seaLevel: this.world.water.seaLevel,
+      swellHeight: this.effectiveSwell * this.world.scene.distantSurf,
+      wind: this.effectiveWind,
+      rain: storm.rain,
+      seaLevel: this.world.water.seaLevel,
       // The visitor's own head when the controls drive, the same measure that makes them dive and surface.
       // A held camera and the photo camera hear from 0.25 m below the surface as the water view measures it, waves included.
       submersion: this.driving && !this.photoMode.active ? this.controls!.state.submersion : smooth(under.state.depth / 0.25),
@@ -822,6 +901,15 @@ export class App {
       photo: () => app.photo(),
       sun: (e: number, a: number) => app.setSun(e, a),
       set: (values: Record<string, never>) => app.settings.apply(values),
+      strike: (azimuthDeg?: number, distanceM?: number) =>
+        app.view.storm.strike(
+          app.view.camera.position,
+          azimuthDeg,
+          distanceM,
+          app.view.camera.getWorldDirection(app.forward),
+          azimuthDeg === undefined,
+        ),
+      storm: app.view.storm,
       stats: () => ({
         scene: app.world.scene.id, quality: app.quality, scale: app.view.scale, gpu: app.gpuTime, time: app.world.time, steps: app.world.water.steps,
         ms: Object.fromEntries([...(app.profiler?.ms ?? [])].map(([k, v]) => [k, +v.toFixed(3)])),

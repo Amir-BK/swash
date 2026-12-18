@@ -83,10 +83,19 @@ fn sample_sharp(t: texture_2d<f32>, uv: vec2f, size: vec2f) -> vec4f {
   return r;
 }
 
+var<workgroup> foam_line: array<f32, 100>; // 10 x 10 tile of foam0.w
+
 @compute @workgroup_size(8, 8)
-fn foam(@builtin(global_invocation_id) gid: vec3u) {
+fn foam(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   let i = vec2i(gid.xy);
   let size = vec2f(textureDimensions(S));
+  let edge = vec2i(size) - 1;
+  let baseLine = vec2i(wid.xy * 8u) - 1;
+  for (var k = lid; k < 100u; k += 64u) {
+    let q = clamp(baseLine + vec2i(i32(k % 10u), i32(k / 10u)), vec2i(0), edge);
+    foam_line[k] = textureLoad(foam0, q, 0).w;
+  }
+  workgroupBarrier();
   let C = at(i);
   let E = at(i + vec2i(1, 0));
   let W = at(i + vec2i(-1, 0));
@@ -174,21 +183,23 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let ground = textureSampleLevel(sandHeight, linearClamp, uv, 0.0).x;
   let raw = textureLoad(base, i, 0).xy;
   let solid = raw.y < 0.0;
-  var around = vec4f(0.0);
-  var line = 0.0;
-  for (var y = -1; y <= 1; y++) {
-    for (var x = -1; x <= 1; x++) {
-      let q = textureLoad(foam0, clamp(i + vec2i(x, y), vec2i(0), vec2i(size) - 1), 0);
-      around += vec4f(q.xyz, 1.0) * select(0.02, 1.0, at(i + vec2i(x, y)).x > DRY);
-      line += q.w / 9.0;
-    }
-  }
+  let centre = (local.y + 1u) * 10u + (local.x + 1u);
+  let line = (foam_line[centre - 11u] + foam_line[centre - 10u] + foam_line[centre - 9u]
+            + foam_line[centre - 1u]  + foam_line[centre]       + foam_line[centre + 1u]
+            + foam_line[centre + 9u]  + foam_line[centre + 10u] + foam_line[centre + 11u]) / 9.0;
   if (solid) {
+    var around = vec4f(0.0);
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        let q = textureLoad(foam0, clamp(i + vec2i(x, y), vec2i(0), edge), 0);
+        around += vec4f(q.xyz, 1.0) * select(0.02, 1.0, at(i + vec2i(x, y)).x > DRY);
+      }
+    }
     f = vec4f(around.xyz / around.w, line);
   } else {
     // Surface before the faces: the water climbs as high as the solver has it.
     let climb = min(speed * speed / (2.0 * P.g) * 2.0 + 0.35 * slam + 0.15 * breaking, 0.7);
-    f.w = max(mix(textureLoad(foam0, i, 0).w, line, 0.2) - 0.004 * dt, ground);
+    f.w = max(mix(foam_line[centre], line, 0.2) - 0.004 * dt, ground);
     if (raw.y > 0.004) { f.w = max(f.w, raw.x + climb); }
   }
   if (P.reset != 0u) { f.w = ground; }
@@ -268,13 +279,19 @@ fn exposed_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
   return s.x < STONE_FILM && on_stone(s, j, size);
 }
 
+var<workgroup> comp_s: array<vec4f, 100>;
+var<workgroup> comp_sand: array<f32, 100>;
+var<workgroup> comp_load: array<f32, 100>;
+
 // Wet cells are lightly smoothed, dry cells next to water extend it into steep banks.
 // Inside exposed stone a membrane continues the water at the contact line. It relaxes
 // a little each frame and carries negative depth (-1 - depth) to stop the front there.
-fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
+fn compose_cell(i: vec2i, local: vec2u, size: vec2f) -> vec2f {
   let edge = vec2i(size) - 1;
-  let C = at(i);
-  let solid = exposed_stone(C, i, size);
+  let ci = (local.y + 1u) * 10u + (local.x + 1u);
+  let C = comp_s[ci];
+  let sandC = comp_sand[ci];
+  let solid = C.x < STONE_FILM && C.w > sandC + 0.015;
 
   if (C.x > DRY && !solid) {
     var z = 0.0;
@@ -282,11 +299,12 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     var w = 0.0;
     for (var y = -1; y <= 1; y++) {
       for (var x = -1; x <= 1; x++) {
-        let j = i + vec2i(x, y);
-        let s = at(j);
-        if (s.x > DRY && !exposed_stone(s, j, size)) {
+        let ni = u32(i32(ci) + y * 10 + x);
+        let s = comp_s[ni];
+        let exposed = s.x < STONE_FILM && s.w > comp_sand[ni] + 0.015;
+        if (s.x > DRY && !exposed) {
           let k = f32((2 - abs(x)) * (2 - abs(y)));
-          z += k * (s.x + s.w + textureLoad(load, clamp(j, vec2i(0), edge), 0).x);
+          z += k * (s.x + s.w + comp_load[ni]);
           h += k * s.x;
           w += k;
         }
@@ -294,7 +312,7 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     }
     // At a ledge the neighbouring water can be much deeper and lower. Smooth
     // the level, but measure the sheet from the actual lip of the stone.
-    if (on_stone(C, i, size)) {
+    if (C.w > sandC + 0.015) {
       let sheet = max(z / w - C.w, STONE_FILM);
       return vec2f(C.w + sheet, sheet);
     }
@@ -302,6 +320,7 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
   }
 
   var ring = array<vec2i, 8>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1), vec2i(1, 1), vec2i(-1, 1), vec2i(1, -1), vec2i(-1, -1));
+  var ringOff = array<i32, 8>(1, -1, 10, -10, 11, 9, -9, -11);
   var z = 0.0;
   var h = 0.0;
   var w = 0.0;
@@ -309,9 +328,11 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     for (var k = 0; k < 8; k++) {
       let near = clamp(i + ring[k], vec2i(0), edge);
       let old = textureLoad(surfOld, near, 0).xy;
-      let s = at(near);
+      let ni = u32(i32(ci) + ringOff[k]);
+      let s = comp_s[ni];
+      let isStone = s.w > comp_sand[ni] + 0.015;
       // Dry sand beside the stone does not pull the water down.
-      let share = select(1.0, 0.12, s.x <= DRY && !on_stone(s, near, size)) * select(0.7, 1.0, k < 4);
+      let share = select(1.0, 0.12, s.x <= DRY && !isStone) * select(0.7, 1.0, k < 4);
       z += share * old.x;
       h += share * old.y;
       w += share;
@@ -319,9 +340,19 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
     return vec2f(z / w, -1.0 - h / w);
   }
 
-  for (var r = 1; r <= 2; r++) {
+  for (var k = 0; k < 8; k++) {
+    let ni = u32(i32(ci) + ringOff[k]);
+    let s = comp_s[ni];
+    let exposed = s.x < STONE_FILM && s.w > comp_sand[ni] + 0.015;
+    if (s.x > 0.002 && !exposed) {
+      z += s.x + s.w;
+      h += s.x;
+      w += 1.0;
+    }
+  }
+  if (w <= 0.5) {
     for (var k = 0; k < 8; k++) {
-      let j = i + ring[k] * r;
+      let j = i + ring[k] * 2;
       let s = at(j);
       if (s.x > 0.002 && !exposed_stone(s, j, size)) {
         z += s.x + s.w;
@@ -329,14 +360,12 @@ fn compose_cell(i: vec2i, size: vec2f) -> vec2f {
         w += 1.0;
       }
     }
-    if (w > 0.5) { break; }
   }
-  let sand = textureSampleLevel(sandHeight, linearClamp, (vec2f(i) + 0.5) / size, 0.0).x;
-  if (w < 0.5) { return vec2f(sand, 0.0); }
+  if (w < 0.5) { return vec2f(sandC, 0.0); }
   z /= w;
   h /= w;
-  let bank = smoothstep(0.0, 0.03, sand - z);
-  return vec2f(mix(sand, z, bank), h * bank);
+  let bank = smoothstep(0.0, 0.03, sandC - z);
+  return vec2f(mix(sandC, z, bank), h * bank);
 }
 
 // ---------------------------------------------------------------------------
@@ -366,30 +395,52 @@ fn damp_dry(v: f32, dt: f32) -> f32 {
   return max(0.0, v - dt * (0.45 + 0.55 * v) * 1.45 / DAMP_DRY);
 }
 
+var<workgroup> damp_tile: array<f32, 100>; // -1.0 when not stone, else damp0 value
+
 @compute @workgroup_size(8, 8)
-fn damp(@builtin(global_invocation_id) gid: vec3u) {
+fn damp(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   let i = vec2i(gid.xy);
+  if (P.reset != 0u) {
+    textureStore(damp1, i, vec4f(0.0));
+    return;
+  }
   let size = vec2f(textureDimensions(S));
   let edge = vec2i(size) - 1;
-  var v = 0.0;
-  if (P.reset == 0u) {
-    let C = at(i);
-    if (on_stone(C, i, size)) {
-      v = damp_dry(textureLoad(damp0, i, 0).x, P.frameDt);
-      if (C.x > DAMP_WET) { v = max(v, 1.0 + DAMP_FILM * smoothstep(DAMP_WET, 0.002, C.x)); }
-      var ring = array<vec2i, 4>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1));
-      for (var k = 0; k < 4; k++) {
-        let j = clamp(i + ring[k], vec2i(0), edge);
-        if (on_stone(at(j), j, size)) { v = max(v, textureLoad(damp0, j, 0).x - DAMP_SPREAD); }
-      }
+  let baseTile = vec2i(wid.xy * 8u) - 1;
+  for (var k = lid; k < 100u; k += 64u) {
+    let q = clamp(baseTile + vec2i(i32(k % 10u), i32(k / 10u)), vec2i(0), edge);
+    let s = textureLoad(S, q, 0);
+    if (on_stone(s, q, size)) {
+      damp_tile[k] = textureLoad(damp0, q, 0).x;
     } else {
-      for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-          let j = clamp(i + vec2i(x, y), vec2i(0), edge);
-          if (on_stone(at(j), j, size)) { v = max(v, textureLoad(damp0, j, 0).x); }
-        }
-      }
+      damp_tile[k] = -1.0;
     }
+  }
+  workgroupBarrier();
+  let ci = (local.y + 1u) * 10u + (local.x + 1u);
+  let c = damp_tile[ci];
+  var v = 0.0;
+  if (c >= 0.0) {
+    v = damp_dry(c, P.frameDt);
+    let depth = at(i).x;
+    if (depth > DAMP_WET) { v = max(v, 1.0 + DAMP_FILM * smoothstep(DAMP_WET, 0.002, depth)); }
+    let e = damp_tile[ci + 1u];
+    let w = damp_tile[ci - 1u];
+    let s = damp_tile[ci + 10u];
+    let n = damp_tile[ci - 10u];
+    if (e >= 0.0) { v = max(v, e - DAMP_SPREAD); }
+    if (w >= 0.0) { v = max(v, w - DAMP_SPREAD); }
+    if (s >= 0.0) { v = max(v, s - DAMP_SPREAD); }
+    if (n >= 0.0) { v = max(v, n - DAMP_SPREAD); }
+  } else {
+    v = max(v, damp_tile[ci - 11u]);
+    v = max(v, damp_tile[ci - 10u]);
+    v = max(v, damp_tile[ci - 9u]);
+    v = max(v, damp_tile[ci - 1u]);
+    v = max(v, damp_tile[ci + 1u]);
+    v = max(v, damp_tile[ci + 9u]);
+    v = max(v, damp_tile[ci + 10u]);
+    v = max(v, damp_tile[ci + 11u]);
   }
   textureStore(damp1, i, vec4f(v, 0.0, 0.0, 0.0));
 }
@@ -458,12 +509,17 @@ fn compose_guess(j: vec2i, size: vec2f) -> vec2f {
 // The surface before the faces, plus per block of cells the steep drops of water in it: highest
 // and lowest level involved, steepest slope, and the angle of the direction towards the low side.
 @compute @workgroup_size(8, 8)
-fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
+fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: vec3u, @builtin(local_invocation_index) lid: u32) {
   let i = vec2i(gid.xy);
   let size = vec2f(textureDimensions(S));
-  let c = compose_cell(i, size);
-  textureStore(baseOut, i, vec4f(c, 0.0, 0.0));
-
+  let last = vec2i(size) - 1;
+  let baseTile = vec2i(wid.xy * 8u) - 1;
+  for (var k = lid; k < 100u; k += 64u) {
+    let q = clamp(baseTile + vec2i(i32(k % 10u), i32(k / 10u)), vec2i(0), last);
+    comp_s[k] = textureLoad(S, q, 0);
+    comp_sand[k] = textureSampleLevel(sandHeight, linearClamp, (vec2f(q) + 0.5) / size, 0.0).x;
+    comp_load[k] = textureLoad(load, q, 0).x;
+  }
   if (lid < 4u) {
     atomicStore(&front_high[lid], 0u);
     atomicStore(&front_low[lid], 0xffffffffu);
@@ -471,11 +527,14 @@ fn compose(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
     atomicStore(&front_dir[2u * lid], 0);
     atomicStore(&front_dir[2u * lid + 1u], 0);
   }
+  workgroupBarrier();
+  let c = compose_cell(i, local.xy, size);
+  textureStore(baseOut, i, vec4f(c, 0.0, 0.0));
+
   front_cells[lid] = c;
   workgroupBarrier();
   // Every cell pairs with its neighbours in +x and +z; beyond the workgroup with a rough guess.
   var s = FrontSum(-1e4, 1e4, 0.0, vec2f(0.0));
-  let last = vec2i(size) - 1;
   if (i.x < last.x) {
     var r: vec2f;
     if (local.x < 7u) { r = front_cells[lid + 1u]; } else { r = compose_guess(i + vec2i(1, 0), size); }

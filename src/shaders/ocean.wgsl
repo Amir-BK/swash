@@ -63,9 +63,9 @@ fn ocean_blend(xz: vec2f, cascade: i32) -> ocean_Blend {
   let third = 1.0 - f.x - f.y;
   let upper = third < 0.0;
   let w = max(select(vec3f(third, f.y, f.x), vec3f(-third, 1.0 - f.y, 1.0 - f.x), upper) - 0.22, vec3f(0.0));
-  o.offset[0] = ocean_hash(base + select(vec2i(0, 0), vec2i(1, 1), upper));
-  o.offset[1] = ocean_hash(base + select(vec2i(0, 1), vec2i(1, 0), upper));
-  o.offset[2] = ocean_hash(base + select(vec2i(1, 0), vec2i(0, 1), upper));
+  if (w.x > 0.0) { o.offset[0] = ocean_hash(base + select(vec2i(0, 0), vec2i(1, 1), upper)); }
+  if (w.y > 0.0) { o.offset[1] = ocean_hash(base + select(vec2i(0, 1), vec2i(1, 0), upper)); }
+  if (w.z > 0.0) { o.offset[2] = ocean_hash(base + select(vec2i(1, 0), vec2i(0, 1), upper)); }
   o.weight = w / length(w);
   return o;
 }
@@ -250,11 +250,13 @@ fn ocean_noise(p: vec2f) -> f32 {
  */
 fn ocean_gusts(xz: vec2f, wind: vec2f, travel: f32, footprint: f32, strength: f32) -> f32 {
   let p = vec2f(dot(xz, wind) - travel, dot(xz, vec2f(-wind.y, wind.x)));
+  let fade = 1.0 / (1.0 + footprint * vec3f(1.0 / 90.0, 1.0 / 32.0, 1.0 / 10.0) * footprint * vec3f(1.0 / 90.0, 1.0 / 32.0, 1.0 / 10.0));
   // Streaky along the wind, frayed by a finer layer that moves a little faster.
   let large = ocean_noise(p * vec2f(0.0071, 0.0163) + 11.3);
-  let middle = ocean_noise((p - vec2f(0.35 * travel, 0.0)) * vec2f(0.021, 0.047) + 47.9);
-  let small = ocean_noise((p - vec2f(0.5 * travel, 0.0)) * vec2f(0.071, 0.13) + 3.1);
-  let fade = 1.0 / (1.0 + footprint * vec3f(1.0 / 90.0, 1.0 / 32.0, 1.0 / 10.0) * footprint * vec3f(1.0 / 90.0, 1.0 / 32.0, 1.0 / 10.0));
+  var middle = 0.0;
+  if (fade.y > 0.015) { middle = ocean_noise((p - vec2f(0.35 * travel, 0.0)) * vec2f(0.021, 0.047) + 47.9); }
+  var small = 0.0;
+  if (fade.z > 0.015) { small = ocean_noise((p - vec2f(0.5 * travel, 0.0)) * vec2f(0.071, 0.13) + 3.1); }
   return max(1.0 + strength * dot(vec3f(large, middle, small) * vec3f(0.55, 0.4, 0.22), fade), 0.1);
 }
 

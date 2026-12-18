@@ -77,6 +77,8 @@ export interface AudioFrame {
   seaState: number;
   /** m/s */
   wind: number;
+  /** 0 dry .. 1 heavy rain. */
+  rain?: number;
   /** Horizontal distance to the waterline in metres. */
   shoreDistance: number;
   /** 1 in full day, 0 at night; decides which animals are heard. Default day. */
@@ -92,7 +94,7 @@ export type AudioEventKind =
   | 'step-dry' | 'step-wet' | 'step-water' | 'dig' | 'pour' | 'dive' | 'surface' | 'ball'
   | 'scoop' | 'gush' | 'slosh' | 'sand-ball' | 'pail'
   // A palm patting sand firm, and dry sand running from a hand (one piece of the stream, about 15 a second).
-  | 'pat' | 'trickle';
+  | 'pat' | 'trickle' | 'thunder';
 
 export interface AudioEvent {
   kind: AudioEventKind;

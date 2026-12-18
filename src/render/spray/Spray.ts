@@ -126,8 +126,17 @@ export class Spray {
   private readonly dryState: GPUTexture;
   /** Half size copy of the scene for refraction. */
   private background: GPUTexture | null = null;
+  private backgroundView: GPUTextureView | null = null;
   /** How much sunlight the clouds of sand let through, per pixel, gathered before it is taken from the scene once. */
   private shadeMap: GPUTexture | null = null;
+  private shadeView: GPUTextureView | null = null;
+  private readonly landingView: GPUTextureView;
+  private readonly _eye = new Vector3();
+  private readonly _forward = new Vector3();
+  private readonly _right = new Vector3();
+  private readonly _up = new Vector3();
+  private readonly _depth = new Vector3();
+  private readonly _views = new WeakMap<GPUTexture, GPUTextureView>();
   private readonly copyPipeline: () => GPURenderPipeline;
   private surface: GPUTexture | null = null;
   private sandHeight: GPUTexture | null = null;
@@ -158,6 +167,7 @@ export class Spray {
       texture: makeTexture(device, { label: 'spray.landing', width: size, format: COLOR, renderable: true, storage: false }),
       window: [0, 0, options.landingExtent ?? 9],
     };
+    this.landingView = this.landing.texture.createView();
     const { STORAGE, COPY_SRC, COPY_DST, INDIRECT } = GPUBufferUsage;
     const buffer = (label: string, bytes: number, usage: number): GPUBuffer => device.createBuffer({ label: `spray.${label}`, size: bytes, usage });
     this.pool = [buffer('a', this.capacity * 48, STORAGE | COPY_SRC), buffer('b', this.capacity * 48, STORAGE | COPY_SRC)];
@@ -362,7 +372,7 @@ export class Spray {
     this.land.set({ window: this.landing.window, time, ringCapacity: RINGS }).flush();
     const pass = encoder.beginRenderPass({
       label: 'spray.landing', ...(profiler?.pass('spray.landing') as object),
-      colorAttachments: [{ view: this.landing.texture.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+      colorAttachments: [{ view: this.landingView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
     });
     for (const [name, offset] of [['ring', 32], ['speck', 48]] as const) {
       const pipeline = this.marks[name]();
@@ -375,18 +385,24 @@ export class Spray {
     pass.end();
   }
 
+  private viewOf(t: GPUTexture): GPUTextureView {
+    let v = this._views.get(t);
+    if (!v) this._views.set(t, (v = t.createView()));
+    return v;
+  }
+
   /** Draws onto the finished water image, before anything that filters over time. */
   draw(encoder: GPUCommandEncoder, targets: SprayTargets, camera: SprayCamera, light: SprayLight, profiler?: Profiler): void {
     if (!this.active || !this.surface || !this.sandHeight) return;
     const { view: V, surface, sandHeight } = this;
     const m = camera.viewProj.elements;
-    const row = (i: number): Vector3 => new Vector3(m[i], m[i + 4], m[i + 8]);
-    const eye = new Vector3(camera.position.x, camera.position.y, camera.position.z);
-    const forward = row(3).normalize();
-    const level = (v: Vector3): Vector3 => v.addScaledVector(forward, -v.dot(forward));
-    const right = level(row(0));
-    const up = level(row(1));
-    const depth = row(2);
+    const eye = this._eye.set(camera.position.x, camera.position.y, camera.position.z);
+    const forward = this._forward.set(m[3], m[7], m[11]).normalize();
+    const right = this._right.set(m[0], m[4], m[8]);
+    right.addScaledVector(forward, -right.dot(forward));
+    const up = this._up.set(m[1], m[5], m[9]);
+    up.addScaledVector(forward, -up.dot(forward));
+    const depth = this._depth.set(m[2], m[6], m[10]);
     const size = [targets.color.width, targets.color.height];
     const { sun, illuminance: E, ambient: A, shadow } = light;
     const ground = light.ground ?? ([0.30, 0.265, 0.205].map((albedo, i) => (albedo * (E[i] * Math.max(sun.y, 0) + A[i])) / Math.PI) as unknown as Rgb);
@@ -411,7 +427,7 @@ export class Spray {
       const shade = this.pipeline('shade', false);
       const pass = encoder.beginRenderPass({
         label: 'spray.shade', ...(profiler?.pass('spray.shade') as object),
-        colorAttachments: [{ view: shadeMap.createView(), loadOp: 'clear', clearValue: { r: 1, g: 1, b: 1, a: 1 }, storeOp: 'store' }],
+        colorAttachments: [{ view: this.shadeView!, loadOp: 'clear', clearValue: { r: 1, g: 1, b: 1, a: 1 }, storeOp: 'store' }],
       });
       pass.setPipeline(shade);
       pass.setBindGroup(0, this.bind('shade', key, () => this.device.createBindGroup({
@@ -423,7 +439,7 @@ export class Spray {
     }
     const pass = encoder.beginRenderPass({
       label: 'spray.draw', ...(profiler?.pass('spray.draw') as object),
-      colorAttachments: [targets.color, ...(targets.motion ? [targets.motion] : [])].map((t) => ({ view: t.createView(), loadOp: 'load' as const, storeOp: 'store' as const })),
+      colorAttachments: [targets.color, ...(targets.motion ? [targets.motion] : [])].map((t) => ({ view: this.viewOf(t), loadOp: 'load' as const, storeOp: 'store' as const })),
     });
     const use = (name: DrawName, bindings: number[]): void => {
       const pipeline = this.pipeline(name, !!targets.motion);
@@ -452,6 +468,7 @@ export class Spray {
     if (!t || t.width !== color.width || t.height !== color.height) {
       t?.destroy();
       this.shadeMap = t = makeTexture(this.device, { label: 'spray.shadeMap', width: color.width, height: color.height, format: SHADE, renderable: true, storage: false });
+      this.shadeView = t.createView();
     }
     return t;
   }
@@ -464,11 +481,12 @@ export class Spray {
     if (!b || b.width !== width || b.height !== height) {
       b?.destroy();
       this.background = b = makeTexture(this.device, { label: 'spray.background', width, height, format: COLOR, renderable: true, storage: false });
+      this.backgroundView = b.createView();
     }
-    const pass = encoder.beginRenderPass({ label: 'spray.copy', ...(profiler?.pass('spray.copy') as object), colorAttachments: [{ view: b.createView(), loadOp: 'clear', storeOp: 'store' }] });
+    const pass = encoder.beginRenderPass({ label: 'spray.copy', ...(profiler?.pass('spray.copy') as object), colorAttachments: [{ view: this.backgroundView!, loadOp: 'clear', storeOp: 'store' }] });
     const copy = this.copyPipeline();
     pass.setPipeline(copy);
-    pass.setBindGroup(0, this.bind('copy', [color], () => this.device.createBindGroup({ layout: copy.getBindGroupLayout(0), entries: [{ binding: 0, resource: color.createView() }, { binding: 1, resource: this.sampler }] })));
+    pass.setBindGroup(0, this.bind('copy', [color], () => this.device.createBindGroup({ layout: copy.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.viewOf(color) }, { binding: 1, resource: this.sampler }] })));
     pass.draw(3);
     pass.end();
     return b;
