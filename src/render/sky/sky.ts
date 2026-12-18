@@ -154,6 +154,8 @@ export class Sky {
   /** True until the first encode, and again after a jump: refresh everything within one frame. */
   private atOnce = true;
   private framesSinceClouds = 0;
+  /** Cloud formations stand in the sky (formations.ts): they take the place of the low cumulus. */
+  private formed = false;
 
   constructor(private readonly device: GPUDevice, options: { params?: Partial<SkyParams>; reflectionSize?: 256 | 512 | 1024 } = {}) {
     this.tables = new SkyTables(device, options.reflectionSize ?? 512);
@@ -260,13 +262,16 @@ export class Sky {
 
   /** A new panorama is in `formations`: the shaders may read it, and the reflection map takes it up. */
   formationsChanged(): void {
+    this.formed = true;
     this.slot(SLOT.formations, [1, 0, 0]);
+    // The cover of the low cumulus, which the formations replace; its light stays, the formations use it.
+    this.data[SLOT.cumulusLight * 4 + 3] = 0;
     this.applyTime();
     this.sharpPending = true;
   }
 
   /** Whether any cloud drifts across the sky. */
-  private get clouded(): boolean { return this.current.clouds > 0 || this.current.cumulus > 0; }
+  private get clouded(): boolean { return this.current.clouds > 0 || (this.current.cumulus > 0 && !this.formed); }
 
   /** Irradiance of sky and ground on a surface with the given normal, without sun and moon. */
   irradiance(x: number, y: number, z: number): Vec3Tuple {
@@ -365,7 +370,7 @@ export class Sky {
     // The low cumulus by the same light, as it reaches down to them: redder at sunset.
     const lowSun = toRgb(rows, model.lightAtHeight(CUMULUS_HEIGHT, p.sunElevation));
     const lowMoon = this.moonOn ? toRgb(moonRows, model.lightAtHeight(CUMULUS_HEIGHT, p.moonElevation)) : ([0, 0, 0] as Vec3Tuple);
-    this.slot(SLOT.cumulusLight, bySun ? lowSun : lowMoon, p.cumulus);
+    this.slot(SLOT.cumulusLight, bySun ? lowSun : lowMoon, this.formed ? 0 : p.cumulus);
 
     const light = (direction: Vec3Tuple, on: boolean, r: readonly Vec4Tuple[]) => ({ direction, on, rows: r });
     this.tables.setLights(light(sun.direction, true, rows), light(moon.direction, this.moonOn, moonRows), NIGHT_GLOW);

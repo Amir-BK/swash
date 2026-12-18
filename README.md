@@ -9,7 +9,7 @@ A beach in real time in the browser. Ocean, surf and sand are simulated on the G
 
 ## This fork: Lonely Island
 
-A local fork of [Swash](https://github.com/Zicore/swash) with volumetric cloud formations from [Cloud Lab](https://github.com/lovisdotio/cloud-lab) in the sky: towers, heaps and cirrus that take their light from Swash's own atmosphere, fade into its haze, drift with its cloud wind and show in the sea's reflections. Swash's own cirrus and cumulus are untouched and draw behind them.
+A local fork of [Swash](https://github.com/Zicore/swash) with volumetric cloud formations from [Cloud Lab](https://github.com/lovisdotio/cloud-lab) in the sky: towers, heaps and cirrus that take their light from Swash's own atmosphere, fade into its haze, drift with its cloud wind and show in the sea's reflections. They take the place of Swash's low cumulus (the lagoon's); its thin cirrus stays and draws behind them.
 
 - Code: `src/render/sky/formations.ts` (what stands where, and the drawing loop), `sky_formations` in `src/shaders/sky.wgsl`, the engine in `public/cloudlab`.
 - URL: `formations=off` for Swash's own sky, `formations=single&cloud=cumulonimbus&seed=4&az=20&dist=40&lift=1` for one formation; more in `formations.ts`.
