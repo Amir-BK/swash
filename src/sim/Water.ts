@@ -91,7 +91,7 @@ export class Water {
   /** Per block: where faces go, premultiplied (height, facing, weight), with a memory of a few frames. */
   private readonly zones: PingPong;
   /** Per front block, travelling with the bore: velocity, breaking strength and coverage. */
-  private readonly rollers: PingPong;
+  readonly rollers: PingPong;
   private readonly frontBlock: number;
   private readonly surfaceLevels: GPUTextureView[] = [];
   /** Surface slope xz, local roller intensity and propagation speed in m/s. */

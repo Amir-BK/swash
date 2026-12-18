@@ -1,7 +1,7 @@
 // The water surface: refraction, absorption, reflection, foam.
 // Requires frame, common, sea (ocean/seaSample.ts), shadow, caustic, sand, ocean and noise libraries.
 
-struct Surface { level: f32, depth: f32, slope: vec2f, roller: vec2f, variance: f32, k: f32, ripple: f32 }
+struct Surface { level: f32, depth: f32, slope: vec2f, roller: f32, variance: f32, k: f32, ripple: f32 }
 
 // `ground`: the ground beyond the square at xz, bed_farAt (the vertices read it, see water_ground).
 fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f32>, smp: sampler, xz: vec2f, footprint: f32, ground: f32) -> Surface {
@@ -19,14 +19,14 @@ fn surface_at(surf: texture_2d<f32>, slopes: texture_2d<f32>, flow: texture_2d<f
   r.depth = a.y;
   if (k < 1.0) { r.depth = mix(sea - ground, a.y, k); }
   r.slope = mix(far.yz, s.xy, k);
-  r.roller = s.zw * k;
+  r.roller = s.z * k;
   r.variance = far.w * (1.0 - k);
   // Short waves ride on the swell. On the face it turns forward the water converges and bunches
   // them up, behind the crest it spreads and smooths them out (hydrodynamic modulation, about 10 %
   // more ripple energy per 0.01 of slope). The rougher faces are much of what lets swell lines read
   // from afar. r.ripple scales the wind ripples, so without wind there is nothing to modulate.
   // Inside the square rising water marks the forward face whichever way a wave runs; outside, the
-  // swell runs towards the beach. Fronts steeper than 0.1 are bores: they stay glassy, foam takes over.
+  // swell runs towards the beach. On bores the rolling foam takes over.
   let rising = textureSampleLevel(flow, smp, uv, 0.0).w / sqrt(9.81 * max(a.y, 0.05));
   let forward = mix(-dot(far.yz, frame_swell().zw), rising, k);
   let bore = smoothstep(0.1, 0.2, length(r.slope));
@@ -64,11 +64,12 @@ fn foam_at(foamTex: texture_2d<f32>, drift: texture_2d<f32>, smp: sampler, xz: v
 // a cell would catch the edge of a band of foam one by one and draw a comb of teeth along it:
 // there the density is averaged over the spacing, and where even that is too coarse for the
 // relief, which is only centimetres high, the relief fades out.
-fn foam_lift(foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<f32>, foamSmp: sampler, smp: sampler, xz: vec2f, depth: f32, spacing: f32) -> f32 {
+fn foam_lift(foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<f32>, foamSmp: sampler, smp: sampler, xz: vec2f, depth: f32, spacing: f32, roll: vec3f) -> f32 {
   let cells = spacing * f32(textureDimensions(foamTex).x) / DOMAIN_SIZE;
   let keep = 1.0 - smoothstep(2.0, 4.0, cells);
   if (keep <= 0.0) { return 0.0; }
   var i = foam_at(foamTex, drift, smp, xz, depth, vec2f(spacing, 0.0), vec2f(0.0, spacing));
+  i.roller = roll;
   if (cells > 1.0) {
     let uv = domain_uv(xz);
     let r = 0.5 * spacing / DOMAIN_SIZE;
@@ -110,8 +111,17 @@ fn water_shade(surf: texture_2d<f32>, smp: sampler, xz: vec2f, level: f32, sun: 
   return 1.0 - block;
 }
 
-fn water_vertex(surf: texture_2d<f32>, heights: texture_2d<f32>, farMap: texture_2d<f32>, foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<f32>, oceanMove: texture_2d_array<f32>,
-    oceanSmp: sampler, foamSmp: sampler, smp: sampler, grid: vec3<f32>, rect: vec4<f32>) -> vec3<f32> {
+// A fold can face sideways or even backwards. Use the tracked velocity of the
+// front for both the relief and its motion, independent of the local normal.
+fn water_carrier(rollers: texture_2d<f32>, smp: sampler, grid: vec3<f32>, rect: vec4<f32>) -> vec2<f32> {
+  let xz = patch_position(grid.xz, rect, frame_eye().xyz);
+  if (domain_mask(xz) <= 0.0) { return vec2f(0.0); }
+  let r = sample_smooth(rollers, smp, domain_uv(xz));
+  return r.xy / max(r.w, 0.01);
+}
+
+fn water_vertex(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: texture_2d<f32>, farMap: texture_2d<f32>, foamTex: texture_2d<f32>, drift: texture_2d<f32>, lace: texture_2d<f32>, oceanMove: texture_2d_array<f32>,
+    oceanSmp: sampler, foamSmp: sampler, smp: sampler, grid: vec3<f32>, rect: vec4<f32>, carrier: vec2<f32>) -> vec3<f32> {
   let eye = frame_eye().xyz;
   let xz = patch_position(grid.xz, rect, eye);
   let spacing = patch_spacing(grid.xz, rect, eye);
@@ -136,14 +146,16 @@ fn water_vertex(surf: texture_2d<f32>, heights: texture_2d<f32>, farMap: texture
   let d = ocean_displace(oceanMove, oceanSmp, xz, spacing, ocean_attenuation(depth, 0.0, 1.0));
   // Sideways motion only where it cannot drag the waterline around.
   let shift = d.xz * smoothstep(0.35, 1.0, depth);
-  let lift = foam_lift(foamTex, drift, lace, foamSmp, smp, xz, depth, spacing);
+  var roll = vec3f(0.0);
+  if (dot(carrier, carrier) > 0.0) { roll = vec3f(carrier, k * sample_smooth(slopes, smp, domain_uv(xz)).z); }
+  let lift = foam_lift(foamTex, drift, lace, foamSmp, smp, xz, depth, spacing, roll);
   return vec3f(xz.x + shift.x, mix(far, near, k) + d.y + lift, xz.y + shift.y);
 }
 
 fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: texture_2d<f32>, foamTex: texture_2d<f32>, drift: texture_2d<f32>,
     lace: texture_2d<f32>, raft: texture_2d<f32>, dome: texture_2d<f32>, response: texture_2d<f32>,
     scene: texture_2d<f32>, sceneDepth: texture_depth_2d, flow: texture_2d<f32>, oceanSlope: texture_2d_array<f32>, shadowMap: texture_depth_2d_array, occlusion: texture_2d<f32>, skyMap: texture_2d<f32>,
-    caustics: texture_2d<f32>, landing: texture_2d<f32>, farPoint: texture_2d<f32>, canopy: texture_2d<f32>, oceanSmp: sampler, foamSmp: sampler, smp: sampler, p: vec3<f32>, flat_xz: vec2<f32>, far_y: f32, pixel: vec4<f32>, face: f32) -> mat4x4<f32> {
+    caustics: texture_2d<f32>, landing: texture_2d<f32>, farPoint: texture_2d<f32>, canopy: texture_2d<f32>, oceanSmp: sampler, foamSmp: sampler, smp: sampler, p: vec3<f32>, flat_xz: vec2<f32>, far_y: f32, pixel: vec4<f32>, face: f32, carrier: vec2<f32>) -> mat4x4<f32> {
   // Derivatives first, they must not depend on control flow.
   let dx = dpdx(flat_xz);
   let dy = dpdy(flat_xz);
@@ -154,6 +166,7 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   let s = surface_at(surf, slopes, flow, smp, w, footprint, far_y);
   let cover = smoothstep(0.0012, 0.0045, s.depth);
   var fo = foam_at(foamTex, drift, smp, w, s.depth, dx, dy);
+  fo.roller = vec3f(carrier, s.roller);
   let ground = textureLoad(scene, scene_texel(pixel.xy), 0);
   if (cover < 0.004 && fo.density < 0.004 && ground.a < 0.004) { discard; }
 
@@ -250,7 +263,12 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
 
     let absorb = frame_water().rgb;
     let murk = fm.z * frame_scatter().w;
-    let scatter = frame_water().w * vec3f(1.0) + murk * vec3f(0.9, 0.75, 0.55) + fm.y * 0.8;
+    // Through a gap on a tumbling face the ray still meets a cloud of
+    // bubbles. Sample its concentration as seen from underwater, midway
+    // down the ray. Those bubbles return light before it reaches the sand.
+    let cloud = under_clouds(fm.y, fm.z, 0.5 * path * dive, 0.5 * s.depth).x;
+    let bubbles = smoothstep(0.0, 0.65, s.roller) * max(cloud - fm.y * 0.8, 0.0);
+    let scatter = frame_water().w * vec3f(1.0) + murk * vec3f(0.9, 0.75, 0.55) + fm.y * 0.8 + bubbles;
     let sigma = absorb + scatter;
     let trans = exp(-sigma * path);
     // Single scattering with light that itself fades on the way down.
@@ -261,7 +279,8 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
     // its own blue shade, lit by the sky alone.
     let facing = dot(normalize(vec3f(-s.slope.x, 1.0, -s.slope.y)), sun);
     let source = (E * vis * smoothstep(-0.05, 0.12, facing) * 0.085 * water_beam(sun) + sky * 0.075) * tint;
-    let volume = scatter * source * (1.0 - exp(-c * path)) / c;
+    let foamLight = (sky * openSky + E * vis * max(facing, 0.0)) * (0.50 / 3.14159);
+    let volume = ((scatter - bubbles) * source + bubbles * foamLight) * (1.0 - exp(-c * path)) / c;
     let body = bed * trans + volume;
 
     // Reflection: two directions stand for the spread of facets inside the pixel.
@@ -311,11 +330,10 @@ fn water_fragment(surf: texture_2d<f32>, slopes: texture_2d<f32>, heights: textu
   let v = textureSampleLevel(flow, smp, domain_uv(w), 0.0) * s.k;
   let climb = clamp(v.w + dot(v.xy, s.slope), -0.6, 0.6);
   // On the moving face the crest carries the pattern, even where the current is
-  // still seaward. A translating profile has no climb in its own frame.
-  let steep = length(s.slope);
-  let run = -s.slope * (s.roller.y / max(steep, 0.01));
-  let follow = 0.85 * smoothstep(0.0, 0.45, s.roller.x) * smoothstep(0.1, 0.35, steep);
-  let velocity = mix(vec3f(v.x, climb, v.y), vec3f(run.x, 0.0, run.y), follow);
+  // still seaward. Only the motion relative to the crest climbs its slope.
+  let follow = foam_turn_share(s.roller);
+  let run = carrier * foam_TURN_SPEED;
+  let velocity = mix(vec3f(v.x, climb, v.y), vec3f(run.x, dot(run - carrier, s.slope), run.y), follow);
   let motion = velocity * frame_lens().z * smoothstep(0.02, 0.2, white.w);
 
   // At night the plankton of the lagoon glows where the water is stirred (frame_mood().z, world/camp): in the foam of

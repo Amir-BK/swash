@@ -24,6 +24,7 @@ import waterCode from './water.wgsl?raw';
 
 export interface SurfaceTextures {
   surface: Texture; slope: Texture; flow: Texture; foam: Texture; drift: Texture;
+  rollers: Texture;
   /** Stones that water ran over from above, see WaterTextures.damp. */
   damp: Texture;
   sandHeight: Texture; sandState: Texture;
@@ -129,8 +130,9 @@ export class Surfaces {
     const rect = attribute('patchRect', 'vec4');
     const vert = split(waterCode, 'water_vertex');
     const frag = split(vert.rest, 'water_fragment');
+    const roll = split(frag.rest, 'water_carrier');
     // The underside of the surface, for the view from below: src/render/underwater/surface.wgsl.
-    const libs = [...this.base, this.oceanCode, underOptics, underSurface, frag.rest];
+    const libs = [...this.base, this.oceanCode, underOptics, underSurface, roll.rest];
     const heights = this.tex(t.sandHeight);
     const surf = this.tex(t.surface);
     const oceanMove = this.tex(t.oceanMove);
@@ -147,11 +149,15 @@ export class Surfaces {
 }`, libs)({ frame, farMap, smp, grid, rect }), 'vFarY');
     const foamTex = this.tex(t.foam);
     const drift = this.tex(t.drift);
+    const slopes = this.tex(t.slope);
+    // Interpolate the velocity from the coarse front map. The strength
+    // still comes from the full-resolution slopes at each pixel.
+    const carrier = varying(shader(roll.fn, libs)({ frame, rollers: this.tex(t.rollers), smp, grid, rect }), 'vCarrier');
     const maps = Object.fromEntries(Object.entries(t.foamMaps).map(([name, map]) => [name, this.tex(map)])) as Record<keyof SurfaceTextures['foamMaps'], never>;
     const foamSmp = sampler(maps.lace);
-    const position = varying(shader(vert.fn, libs)({ frame, surf, heights, farMap, foamTex, drift, lace: maps.lace, oceanMove, oceanSmp: sampler(oceanMove), foamSmp, smp, grid, rect }), 'vWater') as never;
+    const position = varying(shader(vert.fn, libs)({ frame, surf, slopes, heights, farMap, foamTex, drift, lace: maps.lace, oceanMove, oceanSmp: sampler(oceanMove), foamSmp, smp, grid, rect, carrier }), 'vWater') as never;
     const m = material(position, shader(frag.fn, libs)({
-      frame, surf, slopes: this.tex(t.slope), heights, foamTex, drift, ...maps, foamSmp,
+      frame, surf, slopes, heights, foamTex, drift, ...maps, foamSmp, carrier,
       scene: this.tex(t.scene), sceneDepth: this.tex(t.sceneDepth), flow: this.tex(t.flow), oceanSlope, oceanSmp: sampler(oceanSlope),
       shadowMap: this.tex(t.shadow), occlusion: this.tex(t.occlusion), skyMap: this.tex(t.skyMap), landing: this.tex(t.landing), farPoint: this.tex(t.farPoint), canopy: this.tex(t.farCanopy), smp, p: position, flat_xz: flat, far_y: farY, pixel: fragCoord,
       // For the underside.

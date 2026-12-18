@@ -200,6 +200,7 @@ fn under_level(xz: vec2f, water: vec2f) -> f32 {
     const farMap = (this.farMap = new FarMap(device, world.scene));
     const textures: SurfaceTextures = {
       surface, slope: wrapTexture(world.water.slope), flow: wrapTexture(world.water.flow), foam: pair(world.water.foam), drift: pair(world.water.drift), damp: pair(world.water.damp),
+      rollers: pair(world.water.rollers),
       sandHeight: pair(world.sand.height), sandState: pair(world.sand.state), caustics: wrapTexture(this.caustics.texture), shadow: shadowMap, occlusion: wrapTexture(this.occlusion.texture),
       skyView: wrapTexture(this.sky.view), skyMap: wrapTexture(this.sky.reflection), skyData: wrapTexture(this.sky.parameters, { filter: 'nearest' }), cirrus: wrapTexture(this.sky.cirrus, { wrap: 'repeat' }),
       sandMaps: {

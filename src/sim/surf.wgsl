@@ -4,8 +4,8 @@
 // The drawn surface takes four steps. compose smooths the solver's level lightly and hangs a
 // membrane inside exposed stones. The solver captures a bore as a step one or two cells wide, a wall of
 // glass: compose also notes the steep drops per block of cells, spread finds the fronts among them
-// and marks where their faces go, and faces cuts the high side of each front back into a face whose
-// width follows its height. On breaking waves a turbulent roller travels with the jump. faces
+// and marks where their faces go, and faces redistributes the jump over a face whose width
+// follows its height. On breaking waves a turbulent roller travels with the jump. faces
 // writes its local intensity alongside the slopes, and the first mip, reduce the mips the mesh
 // needs far away. foam then sheds foam from that roller into the current.
 // None of the faces feed back into the solver, which never reads the drawn surface.
@@ -122,10 +122,6 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   let back = uv - surface * dt / (P.dx * size);
   var f = max(sample_sharp(foam0, back, size), vec4f(0.0));
 
-  // Floating foam gathers where the flow converges.
-  let div = (C.y - W.y + C.z - No.z) / P.dx;
-  f.x *= 1.0 - clamp(div * dt, -0.10, 0.10) * smoothstep(0.0, 0.01, h);
-
   // The solver jump is only a few cells wide. On a bore, entrain air across the turning
   // face instead. Replenish towards the local capacity in about 50 ms, independent of cell
   // size and even when water keeps pace with the bore. Once shed, the foam just drifts
@@ -137,13 +133,21 @@ fn foam(@builtin(global_invocation_id) gid: vec3u) {
   if (face.y > 0.0 && h > DRY) {
     let roll = front_roller(uv);
     carry = roll.xy;
+    follow = 0.85 * smoothstep(0.0, 0.45, face.x);
+    // The top of the roller runs over the returning current. Take the foam it
+    // brings from the same upstream point as its pattern. The suspended sand
+    // and bubbles underneath still follow the depth-averaged flow.
+    let origin = uv - carry * dt / (P.dx * size);
+    f.x = mix(f.x, textureSampleLevel(foam0, linearClamp, origin, 0.0).x, follow);
     direct *= 1.0 - smoothstep(0.0, 0.65, roll.z) * smoothstep(0.005, 0.06, h);
     let capacity = vec2f(1.1 * P.foamGain, 0.6) * face.x;
     let fill = max(capacity - f.xy, vec2f(0.0)) * (1.0 - exp(-dt / 0.05));
     f.x += fill.x;
     f.y += fill.y;
-    follow = 0.85 * smoothstep(0.0, 0.45, face.x);
   }
+  // Only free-floating foam gathers where the underlying flow converges.
+  let div = (C.y - W.y + C.z - No.z) / P.dx;
+  f.x *= 1.0 - (1.0 - follow) * clamp(div * dt, -0.10, 0.10) * smoothstep(0.0, 0.01, h);
   f.x += (direct * P.foamGain * 9.0 + slam * 2.2 + tip * 1.6) * dt;
   f.y += (direct * 5.0 + slam * 1.5) * dt;
   // Sand is stirred up where fast water meets a shallow bed.
@@ -407,8 +411,8 @@ const FRONT_REACH = 1.1;
 const FRONT_SPREAD = 5;
 // Most taps along a face; beyond that they move further apart than 1.2 cells.
 const FRONT_TAPS = 20;
-// The lip in the swash stays short. Over water the roller spreads back from the toe, to a
-// mean face angle of about 20 degrees in developed surf.
+// The lip in the swash stays short. Over water the roller spreads to a mean face
+// angle of about 20 degrees in developed surf.
 fn front_width(height: f32, strength: f32) -> f32 {
   return clamp(mix(1.5, 2.7, strength) * height + 0.05, 2.5 * P.dx, FRONT_REACH);
 }
@@ -527,7 +531,11 @@ fn front_motion(b: vec2i, dir: vec2f, height: f32) -> vec2f {
   let h = max(high.x, 0.01);
   let ahead = max(h - jump, 0.0);
   let speed = dot(high.yz, dir) + sqrt(0.5 * P.g * ahead * (h + ahead) / h);
-  let strength = smoothstep(0.05, 0.20, jump) * smoothstep(0.01, 0.07, low.x)
+  // A shallow but fast backwash still feeds the collision. Count its
+  // velocity head, limited by the supply of water left above the bed.
+  let backwash = max(-dot(low.yz, dir), 0.0);
+  let feed = low.x + min(2.0 * low.x, backwash * backwash / (2.0 * P.g));
+  let strength = smoothstep(0.05, 0.20, jump) * smoothstep(0.01, 0.07, feed)
                * smoothstep(0.12, 0.55, dot(high.yz - low.yz, dir)) * smoothstep(0.15, 0.7, speed);
   return vec2f(clamp(speed, 0.0, 6.0), strength);
 }
@@ -637,23 +645,15 @@ fn front_roller(uv: vec2f) -> vec3f {
   return vec3f(r.xy / max(r.w, 0.01), r.z);
 }
 
-// Unresolved eddies travel with the roller for part of a second. Trace to the middle of
-// two overlapping turnover intervals. Each pattern is replaced only at zero weight,
-// so the coordinates stay local even when the front turns or the simulation runs for hours.
+// Unresolved eddies travel with the same turnover as the clusters of fresh foam.
 fn front_eddy(p: vec2f, velocity: vec2f, time: f32, scale: f32, period: f32) -> f32 {
-  let t = time / period;
-  let a = fract(t) - 0.5;
-  let b = fract(t + 0.5) - 0.5;
-  let w = smoothstep(0.0, 0.5, abs(a));
-  let travel = velocity * period;
-  let u = (p - a * travel) * scale + 31.0 * fract(floor(t) * 0.618034);
-  let v = (p - b * travel) * scale + 47.0 * fract(floor(t + 0.5) * 0.414214) + 71.0;
-  return mix(gnoise(u), gnoise(v), w) * inverseSqrt(w * w + (1.0 - w) * (1.0 - w));
+  let turn = foam_turn(p, velocity, time, scale, period);
+  return dot(turn.weights, vec2f(gnoise(turn.a), gnoise(turn.b)));
 }
 
-// One cell of the drawn surface. Near a front every cell looks ahead, towards the low side, over
-// the width of the face: the share of that stretch that is still high water is how far up the face
-// it stands. Return level and depth, roller intensity and propagation speed.
+// One cell of the drawn surface. The share of a stretch along the direction of
+// travel that is still high water gives the height on the face. The roller spills
+// some of that water forward. Return level, depth, intensity and propagation speed.
 fn front_face(i: vec2i, size: vec2f) -> vec4f {
   let c = textureLoad(base, i, 0).xy;
   if (c.y < 0.0) { return vec4f(c.x, -1.0 - c.y, 0.0, 0.0); }
@@ -667,14 +667,11 @@ fn front_face(i: vec2i, size: vec2f) -> vec4f {
   let dir = facing / max(length(facing), 1e-6);
   let roll = front_roller(uv);
   let strength = roll.z * sure * smoothstep(0.005, 0.06, c.y);
-  var boil = 0.0;
-  if (strength > 0.005) {
-    let p = (vec2f(i) + 0.5 - 0.5 * size) * P.dx;
-    let time = P.time - P.dt + P.frameDt;
-    boil = clamp(1.2 * front_eddy(p, roll.xy, time, 1.6, 1.2)
-               + 0.7 * front_eddy(p, roll.xy, time, 4.2, 0.65), -1.0, 1.0);
-  }
-  let width = clamp(front_width(height, strength) * (1.0 - 0.32 * strength * boil), 2.5 * P.dx, FRONT_REACH);
+  let stone = on_stone(at(i), i, size);
+  let width = front_width(height, strength);
+  // The aerated front reaches past the solver jump into the oncoming
+  // water. Keep the one-sided profile on dry sand and over stone ledges.
+  let lead = select(width * 0.16 * strength, 0.0, stone);
   // Taps a fixed distance apart, the last one covering what is left of the width: a face that
   // grows a little gets a little more, never a whole tap at once.
   let gap = max(1.2 * P.dx, width / f32(FRONT_TAPS));
@@ -687,34 +684,48 @@ fn front_face(i: vec2i, size: vec2f) -> vec4f {
   for (var k = 0; k < taps; k++) {
     let near = f32(k) * gap;
     let far = min(near + gap, width);
-    let q = textureSampleLevel(base, linearClamp, uv + dir * (0.5 * (near + far) / (P.dx * size.x)), 0.0).xy;
+    let distance = 0.5 * (near + far) - lead;
+    let q = textureSampleLevel(base, linearClamp, uv + dir * (distance / (P.dx * size.x)), 0.0).xy;
     // Through a stone the level in front of it holds. Stones carry depth -1 - depth, so the filtered
     // depth tells how much of the tap lies in one, and the hold fades in at its rim instead of
     // switching from one frame to the next.
     let next = mix(vec2f(q.x, max(q.y, 0.0)), held, clamp(-q.y, 0.0, 1.0));
-    // Each drop carries a bell-shaped roller from toe to crest. Air is drawn in on
-    // its forward side, before the water rises to the crest. Flat water gives zero.
+    // Each drop carries a roller. The turn is fullest a third of the way
+    // up the face. Its leading slope catches air first. Flat water gives zero.
     let t = near / width;
-    let bell = (held.x - next.x) * (16.0 * t * t * (1.0 - t) * (1.0 - t));
+    let bell = (held.x - next.x) * (6.75 * t * (1.0 - t) * (1.0 - t));
     body += bell;
-    overturn += bell * 2.0 * (1.0 - t);
+    overturn += bell * 1.4 * (1.0 - t);
     held = next;
-    let reached = mix(front_profile(far / width), smoothstep(0.0, width, far), 0.35 * strength);
+    let reached = mix(front_profile(far / width), smoothstep(0.0, width, far), 0.68 * strength);
     sum += (reached - done) * held;
     done = reached;
   }
-  // Cut back the high side with a soft start. Only the aerated body can bulge above
-  // it, where the same turnover feeds fresh foam and throws off spray.
+  // Cut back the high side with a soft start. On the low side only the
+  // leading part of a moving roller can raise the surface.
   // A sheet spilling off a rock falls even as the water deepens. Only the
   // drop in water depth is available to shape a bore over that ledge. Keep
   // the full fall above for the air entrained where the sheet hits the pool.
-  let stone = on_stone(at(i), i, size);
   let fall = c.x - sum.x;
   let drop = select(fall, min(fall, c.y - sum.y), stone);
   let cut = select(0.0, select(drop - 0.005, drop * drop / 0.02, drop < 0.01), drop > 0.0) * zn.w * sure;
   let core = strength * clamp(body / max(height, 0.05), 0.0, 1.0);
-  let lift = core * min(height, 0.45) * (0.13 + 0.32 * boil);
-  let intensity = strength * clamp(overturn / max(height, 0.05), 0.0, 1.0) * (1.0 + 0.8 * boil);
+  var surge = 0.0;
+  var chop = 0.0;
+  if (core > 0.001) {
+    let p = (vec2f(i) + 0.5 - 0.5 * size) * P.dx;
+    let time = P.time - P.dt + P.frameDt;
+    // The first moment of the drops gives the position of the jump.
+    // Sample the large surge there so the whole face bulges together.
+    // Only the shorter folds race down the slope and overtake the foot.
+    let centre = clamp(1.0 - overturn / (1.4 * body), 0.0, 1.0);
+    let jump = p + dir * (centre * width - lead);
+    surge = front_eddy(jump, roll.xy, time, 1.8, 0.95);
+    chop = front_eddy(p, roll.xy * foam_TURN_SPEED, time, 5.5, foam_TURN_PERIOD);
+  }
+  let spill = min(max(-fall, 0.0), core * height) * strength * smoothstep(0.0, 0.08, lead / width);
+  let lift = spill + core * min(height, 0.45) * (0.13 + 0.20 * surge + 0.09 * chop);
+  let intensity = strength * clamp(overturn / max(height, 0.05), 0.0, 1.0) * max(1.0 + 0.55 * surge + 0.62 * chop, 0.0);
   let shift = select(lift - cut, max(lift - cut, STONE_FILM - c.y), stone);
   return vec4f(c.x + shift, max(c.y + shift, 0.0), intensity, select(0.0, length(roll.xy), strength > 0.005));
 }

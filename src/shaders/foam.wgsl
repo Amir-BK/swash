@@ -32,6 +32,11 @@ const foam_RAFT_BUBBLE: f32 = 0.0053;
 const foam_CRUMB_SCALE: f32 = 4.5;
 const foam_CRUMB: f32 = 0.46;
 const foam_CRUMB_RELIEF: f32 = 0.22;
+/** Speed of the overturning surface relative to the speed of the bore, and lifetime in seconds. */
+const foam_TURN_SPEED: f32 = 1.22;
+const foam_TURN_PERIOD: f32 = 0.40;
+
+fn foam_turn_share(intensity: f32) -> f32 { return smoothstep(0.025, 0.58, intensity); }
 /** Footprint scale for the small bubbles, below 1 = crisper. Temporal anti-aliasing cleans up the rest. */
 const foam_SHARP: f32 = 0.55;
 /** Large bubbles are spheres whose middle lies this far below the surface, in radii of the circle where they meet the foam. */
@@ -59,6 +64,7 @@ struct FoamInput {
   weightB: f32,        // 0 = only A, 1 = only B
   density: f32,        // bulk amount per cell, from 0 (bare) to 2 (thick and fresh)
   densitySlope: vec2f, // d density / d xz, per metre
+  roller: vec3f,       // velocity of the breaking front in m/s, local intensity
   depth: f32,          // water depth, metres
   dx: vec2f,           // world xz covered by one pixel step to the right and down
   dy: vec2f,
@@ -636,8 +642,8 @@ fn foam_lace_octave(big: f32) -> vec2f {
  * Adds one drift phase to the lace. Weights are squared sums, so any mix of phases and copies has
  * the same spread as a single one and thresholds keep their meaning.
  */
-fn foam_lace_add(o: ptr<function, FoamLace>, tex: texture_2d<f32>, smp: sampler, pos: vec2f, jac: mat2x2f, st: FoamStrain, w: f32, i: FoamInput) {
-  let oct = foam_lace_octave(st.big);
+fn foam_lace_add(o: ptr<function, FoamLace>, tex: texture_2d<f32>, smp: sampler, pos: vec2f, jac: mat2x2f, big: f32, w: f32, i: FoamInput) {
+  let oct = foam_lace_octave(big);
   let split = 1.0 / sqrt(oct.y * oct.y + (1.0 - oct.y) * (1.0 - oct.y));
   let crumb = w * foam_CRUMB * split;
   let norm = w * sqrt(1.0 - foam_CRUMB * foam_CRUMB) * split;
@@ -664,8 +670,8 @@ fn foam_lace_add(o: ptr<function, FoamLace>, tex: texture_2d<f32>, smp: sampler,
 }
 
 /** Lace value some way towards the sun, without the crumbs. */
-fn foam_lace_tap(tex: texture_2d<f32>, smp: sampler, pos: vec2f, offset: vec2f, st: FoamStrain, reach: f32) -> f32 {
-  let oct = foam_lace_octave(st.big);
+fn foam_lace_tap(tex: texture_2d<f32>, smp: sampler, pos: vec2f, offset: vec2f, big: f32, reach: f32) -> f32 {
+  let oct = foam_lace_octave(big);
   let norm = sqrt((1.0 - foam_CRUMB * foam_CRUMB) / (oct.y * oct.y + (1.0 - oct.y) * (1.0 - oct.y)));
   let p = pos + foam_warp(pos) + offset;
   let texels = f32(textureDimensions(tex).x);
@@ -675,13 +681,34 @@ fn foam_lace_tap(tex: texture_2d<f32>, smp: sampler, pos: vec2f, offset: vec2f, 
     if (v <= 0.0) { continue; }
     let o = oct.x + f32(k);
     let f = exp2(-o) / foam_LACE_TILE;
-    G += v * textureSampleLevel(tex, smp, p * f + o * 0.37, log2(max(reach * st.big * f * texels, 1.0))).x;
+    G += v * textureSampleLevel(tex, smp, p * f + o * 0.37, log2(max(reach * big * f * texels, 1.0))).x;
   }
   return G;
 }
 
 /** How much the lace resembles itself some metres away. Fitted to the baked texture. */
 fn foam_likeness(apart: f32) -> f32 { return exp(-pow(apart / 0.112, 1.3)); }
+
+// At the collision with the backwash the two currents can compress the drift
+// many times over. Bubbles made in the overturn haven't lived through that
+// strain. Give their smaller clusters a short history in the moving frame.
+// As the bore collapses the long-lived drifting pattern shows through again.
+const foam_TURN_SCALE = 2.4;
+const foam_TURN_JAC = mat2x2f(vec2f(foam_TURN_SCALE, 0.0), vec2f(0.0, foam_TURN_SCALE));
+struct FoamTurn { a: vec2f, b: vec2f, weights: vec2f }
+
+// Trace to the centres of two overlapping time intervals. Each phase is
+// replaced only at zero weight, keeping travel and coordinates bounded.
+fn foam_turn(p: vec2f, velocity: vec2f, time: f32, scale: f32, period: f32) -> FoamTurn {
+  let t = time / period;
+  let a = fract(t) - 0.5;
+  let b = fract(t + 0.5) - 0.5;
+  let w = smoothstep(0.0, 0.5, abs(a));
+  let travel = velocity * period;
+  let u = (p - a * travel) * scale + 31.0 * fract(floor(t) * 0.618034);
+  let v = (p - b * travel) * scale + 47.0 * fract(floor(t + 0.5) * 0.414214) + 71.0;
+  return FoamTurn(u, v, normalize(vec2f(1.0 - w, w)));
+}
 
 /** Centimetre scale: both drift phases, the lace they carry and the thickness that follows from it. */
 struct FoamPattern {
@@ -691,6 +718,7 @@ struct FoamPattern {
   wB: f32,
   kA: f32,             // share of each phase in the lace
   kB: f32,
+  turn: FoamTurn,
   apart: f32,          // distance between the two phases in the pattern, metres
   ratio: f32,
   calm: f32,           // foam drawn into threads lies flat
@@ -718,11 +746,23 @@ fn foam_pattern(laceTex: texture_2d<f32>, smp: sampler, i: FoamInput) -> FoamPat
   o.kB = o.wB * norm * (1.0 - smoothstep(5.0, 13.0, o.B.big));
   var lace: FoamLace;
   lace.variance = max(1.0 - (o.kA * o.kA + o.kB * o.kB + 2.0 * correlation * o.kA * o.kB), 0.0);
-  if (o.kA > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posA, i.jacA, o.A, o.kA, i); }
-  if (o.kB > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posB, i.jacB, o.B, o.kB, i); }
+  let turning = foam_turn_share(i.roller.z);
+  if (turning > 0.0) {
+    let shares = normalize(vec2f(1.0 - turning, turning));
+    o.kA *= shares.x;
+    o.kB *= shares.x;
+    lace.variance *= shares.x * shares.x;
+    o.turn = foam_turn(i.xz, i.roller.xy * foam_TURN_SPEED, i.time, foam_TURN_SCALE, foam_TURN_PERIOD);
+    o.turn.weights *= shares.y;
+    foam_lace_add(&lace, laceTex, smp, o.turn.a, foam_TURN_JAC, 1.0, o.turn.weights.x, i);
+    foam_lace_add(&lace, laceTex, smp, o.turn.b, foam_TURN_JAC, 1.0, o.turn.weights.y, i);
+  }
+  if (o.kA > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posA, i.jacA, o.A.big, o.kA, i); }
+  if (o.kB > 0.0) { foam_lace_add(&lace, laceTex, smp, i.posB, i.jacB, o.B.big, o.kB, i); }
   o.lace = lace;
   o.ratio = mix(o.A.ratio, o.B.ratio, o.wB);
-  o.calm = 1.0 / (1.0 + 0.4 * max(o.ratio - 2.0, 0.0));
+  // The smaller, fresh clusters have proportionally lower relief.
+  o.calm = mix(1.0 / (1.0 + 0.4 * max(o.ratio - 2.0, 0.0)), 1.0 / foam_TURN_SCALE, turning);
   // The last film drains between the clusters stranded on the sand.
   o.lacing = mix(1.12, 1.0, smoothstep(0.004, 0.05, i.depth));
   o.profile = foam_profile(i.density, o.lacing);
@@ -920,8 +960,13 @@ fn foam_surface(
       let s = select(0.020, 0.055, k == 1);
       let reach = max(s * 0.45, texel);
       var G = 0.0;
-      if (p.kA > 0.0) { G += p.kA * foam_lace_tap(laceTex, smp, i.posA, i.jacA * dir * s, p.A, reach); }
-      if (p.kB > 0.0) { G += p.kB * foam_lace_tap(laceTex, smp, i.posB, i.jacB * dir * s, p.B, reach); }
+      if (p.kA > 0.0) { G += p.kA * foam_lace_tap(laceTex, smp, i.posA, i.jacA * dir * s, p.A.big, reach); }
+      if (p.kB > 0.0) { G += p.kB * foam_lace_tap(laceTex, smp, i.posB, i.jacB * dir * s, p.B.big, reach); }
+      if (any(p.turn.weights > vec2f(0.0))) {
+        let offset = foam_TURN_SCALE * dir * s;
+        G += p.turn.weights.x * foam_lace_tap(laceTex, smp, p.turn.a, offset, 1.0, reach * foam_TURN_SCALE);
+        G += p.turn.weights.y * foam_lace_tap(laceTex, smp, p.turn.b, offset, 1.0, reach * foam_TURN_SCALE);
+      }
       let D = max(i.density + dot(i.densitySlope, dir) * s, 0.0);
       let q = foam_profile(D, p.lacing);
       block = max(block, smoothstep(-0.10, 0.22, (foam_relief(q.mean - q.spread * G, G, foam_lump(D)) - here) * p.calm / s - rise));

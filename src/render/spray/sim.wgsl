@@ -29,6 +29,7 @@ struct SprayOrder { a: vec4f, b: vec4f, c: vec4f, d: vec4f, e: vec4f, f: vec4f, 
 @group(0) @binding(11) var sand: texture_2d<f32>;
 @group(0) @binding(12) var sandState: texture_2d<f32>;
 @group(0) @binding(13) var slope: texture_2d<f32>;
+@group(0) @binding(14) var rollers: texture_2d<f32>;
 
 const ORDER_CROWN = 0.0;
 const ORDER_JET = 1.0;
@@ -676,30 +677,31 @@ fn spray_surf(@builtin(global_invocation_id) id: vec3u) {
     return;
   }
 
-  // The aerated roller ejects spray from its bulges. The raw rise is concentrated at the
-  // toe, where dividing it by the slope of the much wider drawn face overestimates speed.
+  // The turning surface spills in the direction the whole bore is travelling.
+  // A local peak has no slope at its top and opposite slopes on its flanks.
+  // Launching down those slopes would tear the tongue apart sideways.
   if (roll.x < 0.01) { return; }
-  let west = spray_level(xz - vec2f(0.1, 0.0));
-  let east = spray_level(xz + vec2f(0.1, 0.0));
-  let north = spray_level(xz - vec2f(0.0, 0.1));
-  let south = spray_level(xz + vec2f(0.0, 0.1));
-  let gradient = vec2f(east - west, south - north) / 0.2;
-  let steep = length(gradient);
-  if (steep < 0.04) { return; }
-  let run = -gradient / steep;
+  let motion = textureSampleLevel(rollers, smp, uv, 0.0).xy;
+  let run = motion / max(length(motion), 0.001);
   let jump = clamp(spray_level(xz - run * 0.24) - spray_level(xz + run * 0.24), 0.0, 1.2);
   let drive = sqrt(9.81 * jump);
   let front = roll.y;
   let carrier = vec3f(run.x, 0.0, run.y) * front;
   let power = roll.x * smoothstep(0.08, 0.85, roll.x) * smoothstep(0.035, 0.22, jump) * feed;
   if (power < 0.003) { return; }
+  // The tongues peel off the top of the foam, a centimetre or so above
+  // the water. Their bases narrow as the jump runs out on the sand.
+  let lip = base + vec3f(0.0, 0.014 * min(roll.x, 1.0), 0.0);
+  let width = min(0.055, 0.2 * jump) * coarse;
   for (var c = spray_events(budget * 650.0 * power, 4u); c > 0u; c--) {
     let turn = spray_gauss() * 0.4;
     let d = vec2f(run.x * cos(turn) - run.y * sin(turn), run.x * sin(turn) + run.y * cos(turn));
-    let up = drive * mix(0.22, 1.05, pow(spray_rand(), 2.0)) + 0.10;
-    let kick = vec3f(d.x, 0.0, d.y) * drive * mix(0.05, 0.4, spray_rand()) + vec3f(0.0, up, 0.0);
-    spray_tongue(base, carrier, kick, mix(0.007, 0.030, pow(spray_rand(), 2.5)) * (0.6 + 0.45 * drive) * coarse, 0.9);
-    spray_flicks(base, carrier + kick * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
+    // Most of the water falls over the foot in short, low arcs. Only
+    // occasional tips are thrown up high enough to clear the crest.
+    let up = drive * mix(0.20, 1.05, pow(spray_rand(), 2.5)) + 0.10;
+    let kick = vec3f(d.x, 0.0, d.y) * drive * mix(0.25, 0.75, spray_rand()) + vec3f(0.0, up, 0.0);
+    spray_tongue(lip, carrier, kick, width * mix(0.4, 1.2, spray_rand()), 0.9);
+    spray_flicks(lip, carrier + kick * 1.1, u32(spray_rand() * 4.0), 0.0019 * sqrt(coarse), 0.18);
   }
   let gust = length(F.wind);
   if (spray_rand() < F.gain * 10.0 * power * smoothstep(0.12, 0.5, jump) * (0.4 + 0.3 * max(gust - 3.0, 0.0)) * area * F.dt) {
