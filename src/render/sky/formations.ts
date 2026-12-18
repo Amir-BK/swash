@@ -43,11 +43,16 @@ const RAD = Math.PI / 180;
 const REACH = 95;
 /**
  * Multiples of the sky's cloud wind (18 m/s by default). At their true distances the formations would barely seem to
- * move at that speed, so they are driven harder: the high ones (lifted 5 km or more) at some 36 m/s, a jet stream,
+ * move at that speed, so they are driven harder: the high ones (cirrus, lenticular) at some 36 m/s, a jet stream,
  * the low ones at 14 m/s.
  */
 const HIGH_WIND = 2;
 const LOW_WIND = 0.8;
+const HIGH = new Set(['cirrus', 'lenticular']);
+/** Least milliseconds from the start of one panorama to the start of the next. */
+const ROUND = 1000;
+/** Formations per step of the very first panorama, so the sky fills quickly without holding a frame up. */
+const FIRST = 6;
 /** Share of the direct light that the thickest cloud takes away; the rest comes through and around it. */
 const SHADE_DEPTH = 0.88;
 
@@ -55,9 +60,9 @@ const SHADE_DEPTH = 0.88;
 const ALTITUDE: Record<string, number> = { cumulus: 1.2, cumulonimbus: 1.2, supercell: 1.1, mammatus: 2, lenticular: 3, cirrus: 8 };
 /** Height of the base in a family's own model, km. */
 const OWN_BASE: Record<string, number> = { cumulus: 0.2, cumulonimbus: 1.4, supercell: 1.2, mammatus: 0.4, lenticular: 0.5, cirrus: 1.5 };
-/** Few seeds per family: Cloud Lab keeps every form it has built. */
+/** The seeds of each family, a fixed pool because Cloud Lab keeps every form it has built (about a megabyte each). */
 const SEEDS: Record<string, number[]> = {
-  cumulus: [18, 7, 31, 12, 22, 9, 40, 3], cumulonimbus: [18, 4, 27], supercell: [5], mammatus: [3], lenticular: [2], cirrus: [11, 3, 8],
+  cumulus: [18, 7, 31, 12, 22, 9, 40, 3, 51, 64, 77, 85, 96, 104, 113, 127, 138, 149, 156, 163, 171, 188, 194, 203], cumulonimbus: [18, 4, 27], supercell: [5], mammatus: [3], lenticular: [2], cirrus: [11, 3, 8],
 };
 
 /** A group of formations of one family. Bearings are degrees from the light at the start; the weather's front lies at `front`. */
@@ -182,6 +187,9 @@ export class Formations {
   private clock = 0;
   private last = 0;
   private busy = false;
+  /** The layout changed since the last panorama began. */
+  private fresh = true;
+  private began = 0;
 
   constructor(private readonly device: GPUDevice, private readonly sky: Sky) {
     if (typeof document === 'undefined') return;
@@ -234,7 +242,7 @@ export class Formations {
   rearrange(): void {
     this.placed = null;
     this.round = null;
-    this.drawn = null;
+    this.fresh = true;
   }
 
   /** Once per frame: draws the next formation when its time has come. Costs nothing in between. */
@@ -273,7 +281,7 @@ export class Formations {
     // A jump of the clock (a reset, a capture) is not wind.
     if (!this.drifting || seconds <= 0 || seconds > 120) return;
     for (const f of placed) {
-      const km = ((f.lift ?? 0) >= 5 ? HIGH_WIND : LOW_WIND) * seconds / 1000;
+      const km = (HIGH.has(f.cloud) ? HIGH_WIND : LOW_WIND) * seconds / 1000;
       f.x += cloudWind[0] * km;
       f.z += cloudWind[1] * km;
       const d = Math.hypot(f.x, f.z);
@@ -308,15 +316,18 @@ export class Formations {
   private step(renderer: CloudRenderer): void {
     const placed = (this.placed ??= this.place());
     if (!this.round) {
-      if (!this.drifting && this.drawn) {
+      if (performance.now() - this.began < ROUND) return;
+      // Still clouds, or none at all: a new panorama only for a new layout or when the light has moved.
+      if ((!this.drifting || !placed.length) && this.drawn && !this.fresh) {
         const l = this.sky.cloudLight;
-        if (this.drawn[0] * l[0] + this.drawn[1] * l[1] + this.drawn[2] * l[2] > Math.cos(0.5 * RAD)) return;
+        if (!placed.length || this.drawn[0] * l[0] + this.drawn[1] * l[1] + this.drawn[2] * l[2] > Math.cos(0.5 * RAD)) return;
       }
+      this.fresh = false;
+      this.began = performance.now();
       this.round = this.begin(renderer, placed);
     }
     const round = this.round;
-    // The first panorama is drawn in one go, so the sky is not empty for long.
-    const count = this.drawn ? 1 : round.items.length;
+    const count = this.drawn ? 1 : FIRST;
     for (let i = 0; i < count && round.next < round.items.length; i++) renderer.panoAdd(round.items[round.next++], { samples: this.samples, time: round.time });
     if (round.next < round.items.length) return;
     this.round = null;
