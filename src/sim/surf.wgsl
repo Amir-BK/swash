@@ -265,26 +265,32 @@ fn raft(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) local: 
   textureStore(raftOut, b, vec4f(r, 0.0));
 }
 
+// Like prepare, treat the bed raised by an immersed overhang as stone
+// for wetting and the lip of the sheet, even with sand underneath.
 fn on_stone(s: vec4f, j: vec2i, size: vec2f) -> bool {
   return s.w > textureSampleLevel(sandHeight, linearClamp, (vec2f(j) + 0.5) / size, 0.0).x + 0.015;
 }
 
 // The pressure head includes the displacement of moving and overhanging solids.
 // It can lie inside solid rock, especially while the bed rises after contact.
-// A free surface can only be below the underside or above the actual top.
+// Where rock raises the bed, find water below the underside or above the top.
 // Return the level, depth (negative inside a solid) and any runoff
 // wetting the rock from above, even a film too thin to draw as a sheet.
 fn free_column(i: vec2i, s: vec4f, sand: f32, raised: bool) -> vec3f {
   let pressure = textureLoad(load, i, 0).x;
-  if (!raised && pressure == 0.0) { return vec3f(s.w + s.x, s.x, 0.0); }
-  let rock = textureLoad(solids, i, 0);
   let level = s.w + s.x + pressure;
+  // Over an unraised bed, follow the solver head through the whole lift.
+  // The water volume alone would put the surface at the old underside.
+  if (!raised) { return vec3f(level, s.x, 0.0); }
+  let rock = textureLoad(solids, i, 0);
   // An empty column has inverted bounds. After a body leaves, its pressure
   // still decays over several frames and remains part of the free surface.
   if (rock.w > rock.x) { return vec3f(level, s.x, 0.0); }
   // At contact the water sits on the stone even if the film is thinner
   // than the gap that prepare closed beneath it.
-  if (!touches_bed(rock.w, sand) && sand + s.x < rock.w) { return vec3f(sand + s.x, s.x, 0.0); }
+  if (pressure == 0.0 && !touches_bed(rock.w, sand) && sand + s.x < rock.w) {
+    return vec3f(sand + s.x, s.x, 0.0);
+  }
   // A second stone passing overhead does not obscure the water on a ledge.
   let top = select(rock.y, rock.x, -rock.z <= level);
   let depth = min(s.x, level - top);

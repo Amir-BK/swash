@@ -116,6 +116,8 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
       press = clamp(min(solid.x, level) - max(bottom, solid.y), 0.0, 3.0);
     }
   }
+  // A column has only one bed. Where an immersed overhang raises it,
+  // use stone drying even over sand so seepage cannot feed the sheet above.
   let stone = bed > sand;
   if (P.reset != 0u) {
     s = vec4f(max(P.seaLevel - bed - press, 0.0), 0.0, 0.0, bed);

@@ -326,9 +326,9 @@ Set a boulder down in shallow swash. The water should stay low under its project
 
 The pressure head can lie inside the stone. The surface pass finds free water below the underside or above the top before smoothing. It uses the same contact test as the solver. In `stoneFilm`, a 5 mm sheet wets the top even where the underside clears the sand by 2 cm. The surface pass extends the current waterline into the rock at the edge, using the previous frame only deeper inside. A sheet spilling off a high ledge no longer pulls the lower surface up to meet it.
 
-Once a moving stone clears a cell, its pressure still decays over several frames. The free surface follows that head until the water fills the space (`stoneWake`). The underside also lets sky occlusion treat an overhang as a roof, spray pass underneath, and the sand simulation and ground probes see exposed sand in the gap.
+Lift a partly immersed stone. The surface follows the pressure head throughout the lift (`stoneLift`) and while the pressure decays after the stone leaves (`stoneWake`). The underside also lets sky occlusion treat an overhang as a roof, spray pass underneath, and the sand simulation and ground probes see exposed sand in the gap.
 
-On the beach at high quality, drop `boulder_turtle` from 22 cm at (-4, -2.1) with yaw 0.12 radians at 29.63 s. One second later the largest drop in `surface.x` from the rock footprint to an adjacent open cell fell from 46 cm to 3.7 cm in this view.
+On the beach at high quality, drop `boulder_turtle` from 22 cm at (-4, -2.1) with yaw 0.12 radians at 29.63 s. One second later the largest drop in `surface.x` from the rock footprint to an adjacent open cell fell from 46 cm to under 4 cm in this view.
 
 ## 8 Under water
 

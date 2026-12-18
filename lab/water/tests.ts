@@ -142,6 +142,39 @@ export async function stoneContact(device: GPUDevice) {
   return { maxSpeed, maxLevelError, pass: maxSpeed < 1e-4 && maxLevelError < 1e-4 };
 }
 
+// A moving slab displaces 10 cm of a still pool. Raise it 2 cm each frame
+// until it clears the water. Check the footprint and the ring just outside it.
+export async function stoneLift(device: GPUDevice) {
+  const n = 256, depth = 0.5, draft = 0.1;
+  const t = await bench(device, n, () => -depth, () => depth);
+  const load = new Float32Array(n * n);
+  const footprint: number[] = [], rim: number[] = [];
+  for (let j = -3; j < 3; j++) for (let i = -3; i < 3; i++) {
+    const k = n * (n / 2 + j) + n / 2 + i;
+    if (Math.max(Math.abs(i + 0.5), Math.abs(j + 0.5)) > 2) {
+      rim.push(k);
+    } else {
+      footprint.push(k);
+      load[k] = draft;
+      t.start[4 * k] = depth - draft;
+    }
+  }
+  t.write();
+  device.queue.writeTexture({ texture: t.water.load.read }, load, { bytesPerRow: n * 4 }, [n, n]);
+  let footprintError = 0, rimError = 0;
+  for (let frame = 0; frame <= 6; frame++) {
+    const bottom = frame * 0.02 - draft;
+    for (const k of footprint) t.bounds.set([bottom + 0.2, -1000, -bottom, bottom], 4 * k);
+    device.queue.writeTexture({ texture: t.solids }, t.bounds, { bytesPerRow: n * 16 }, [n, n]);
+    await t.run(1 / 60, 1);
+    const [state, pressure, surface] = await Promise.all([t.read(), t.read(t.water.load.read), t.read(t.water.surface)]);
+    const error = (k: number) => Math.abs(surface[2 * k] - (state[4 * k] + state[4 * k + 3] + pressure[k]));
+    footprintError = Math.max(footprintError, ...footprint.map(error));
+    rimError = Math.max(rimError, ...rim.map(error));
+  }
+  return { footprintError, rimError, pass: footprintError < 0.01 && rimError < 0.01 };
+}
+
 // Lift a submerged slab out of a still pool. In the middle of its footprint,
 // before waves arrive from the edges, the surface must follow the decaying head.
 export async function stoneWake(device: GPUDevice) {
@@ -214,6 +247,7 @@ export async function runTests(n = 1024) {
   out.stoneSurface = await stoneSurface(device);
   out.stoneFilm = await stoneFilm(device);
   out.stoneContact = await stoneContact(device);
+  out.stoneLift = await stoneLift(device);
   out.stoneWake = await stoneWake(device);
   out.stoneOverhang = await stoneOverhang(device);
 
