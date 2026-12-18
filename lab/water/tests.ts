@@ -4,7 +4,7 @@
  */
 import { DOMAIN, FAR_DEPTH, GRAVITY, ISLAND_AXES, ISLAND_CENTRE, SHELF_DEPTH, WORLD_WGSL } from '../../src/app/contracts.ts';
 import { createGpu } from '../../src/gpu/device.ts';
-import { Kernel } from '../../src/gpu/kernel.ts';
+import { compiled, Kernel } from '../../src/gpu/kernel.ts';
 import { makeTexture } from '../../src/gpu/textures.ts';
 import { LongWaves } from '../../src/ocean/longwaves.ts';
 import { SEA_WGSL } from '../../src/ocean/seaSample.ts';
@@ -14,22 +14,29 @@ import opticsCode from '../../src/render/underwater/optics.wgsl?raw';
 import islandCode from '../../src/shaders/island.wgsl?raw';
 import { Water } from '../../src/sim/Water.ts';
 
-async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) => number, depth: (x: number, z: number, b: number) => number) {
+async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) => number, depth: (x: number, z: number, b: number) => number,
+  stone?: (x: number, z: number) => number) {
   const dx = DOMAIN / n;
   const sand = makeTexture(device, { label: 'test.sand', width: n, format: 'r32float' });
   const solids = makeTexture(device, { label: 'test.solids', width: n, format: 'rgba32float' });
   const beds = new Float32Array(n * n);
-  const none = new Float32Array(n * n * 4).map((_, i) => (i % 4 === 3 ? 1000 : -1000));
+  const bounds = new Float32Array(n * n * 4).map((_, i) => (i % 4 === 3 ? 1000 : -1000));
   const st = new Float32Array(n * n * 4);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const x = (i + 0.5) * dx - DOMAIN / 2, z = (j + 0.5) * dx - DOMAIN / 2;
-    const b = bed(x, z);
+    let b = bed(x, z);
     beds[j * n + i] = b;
+    const top = stone?.(x, z) ?? -1000;
+    if (top > b) {
+      bounds[(j * n + i) * 4] = top;
+      bounds[(j * n + i) * 4 + 3] = -1000;
+      b = top;
+    }
     st[(j * n + i) * 4] = depth(x, z, b);
     st[(j * n + i) * 4 + 3] = b;
   }
   device.queue.writeTexture({ texture: sand }, beds, { bytesPerRow: n * 4 }, [n, n]);
-  device.queue.writeTexture({ texture: solids }, none, { bytesPerRow: n * 16 }, [n, n]);
+  device.queue.writeTexture({ texture: solids }, bounds, { bytesPerRow: n * 16 }, [n, n]);
   const water = new Water(device, n, new LongWaves(device), () => sand, solids, makeTexture(device, { label: 'test.seepage', width: 1, format: 'r32float' }));
   water.rim = 0;
   water.manning = 0;
@@ -38,24 +45,60 @@ async function bench(device: GPUDevice, n: number, bed: (x: number, z: number) =
     await device.queue.onSubmittedWorkDone();
   };
   const write = () => device.queue.writeTexture({ texture: water.state.read }, st, { bytesPerRow: n * 16 }, [n, n]);
+  await compiled(device);
   await run(1e-5, 1); // consumes the reset
   write();
-  const read = async () => {
-    const buf = device.createBuffer({ size: n * n * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const read = async (texture = water.state.read) => {
+    const bytesPerRow = n * (texture === water.surface ? 8 : 16);
+    const buf = device.createBuffer({ size: n * bytesPerRow, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     const e = device.createCommandEncoder();
-    e.copyTextureToBuffer({ texture: water.state.read }, { buffer: buf, bytesPerRow: n * 16 }, [n, n]);
+    e.copyTextureToBuffer({ texture }, { buffer: buf, bytesPerRow }, [n, n]);
     device.queue.submit([e.finish()]);
     await buf.mapAsync(GPUMapMode.READ);
-    return new Float32Array(buf.getMappedRange().slice(0));
+    const data = new Float32Array(buf.getMappedRange().slice(0));
+    buf.destroy();
+    return data;
   };
   const volume = (s: Float32Array) => { let v = 0; for (let i = 0; i < s.length; i += 4) v += s[i]; return v * dx * dx; };
-  return { water, run, read, volume, dx, n, start: st };
+  return { water, run, read, write, volume, dx, n, start: st };
+}
+
+// Raise a still lake in one frame. It must cover the low ledge immediately, right up
+// to the exposed crown. A millimetre of runoff there must not lift the lake to the top.
+export async function stoneSurface(device: GPUDevice) {
+  const n = 256, level = 0.25;
+  const t = await bench(device, n, () => -1, (_x, _z, b) => Math.max(level - b, 0.001),
+    (x, z) => Math.abs(z) < 4 && Math.abs(x) < 6 ? (x < 0 ? 0.1 : 0.6) : -1000);
+  await t.run(1 / 60, 1);
+  const surface = await t.read(t.water.surface);
+  let maxLevelError = 0;
+  for (let i = 0; i < n * n; i++) {
+    if (t.start[i * 4 + 3] < level) maxLevelError = Math.max(maxLevelError, Math.abs(surface[2 * i] - level));
+  }
+  const ledgeDepth = surface[2 * (n * n / 2 + n / 2 - 5) + 1];
+
+  // Drop the pool below the ledge. The front shaping must not cut a thin
+  // overflowing sheet down to the pool level through the rock.
+  for (let i = 0; i < t.start.length; i += 4) {
+    const b = t.start[i + 3];
+    t.start[i] = b < 0 ? 0.4 : Math.max(0.15 - b, 0);
+  }
+  t.write();
+  await t.run(1 / 60, 1);
+  const spill = await t.read(t.water.surface);
+  let minSheet = Infinity;
+  for (let i = 0; i < n * n; i++) {
+    const b = t.start[i * 4 + 3];
+    if (b > 0 && b < level) minSheet = Math.min(minSheet, spill[2 * i] - b);
+  }
+  return { maxLevelError, ledgeDepth, minSheet, pass: maxLevelError < 1e-4 && Math.abs(ledgeDepth - 0.15) < 1e-4 && minSheet > 0 };
 }
 
 export async function runTests(n = 1024) {
   const { device } = await createGpu();
   device.addEventListener('uncapturederror', (e) => console.error('[gpu]', (e as GPUUncapturedErrorEvent).error.message));
   const out: Record<string, unknown> = {};
+  out.stoneSurface = await stoneSurface(device);
 
   // 1. Lake at rest over rough ground with islands.
   {

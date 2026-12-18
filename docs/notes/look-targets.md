@@ -308,6 +308,12 @@ Follow a short stretch of a broken wave past the rocks at the waterline. The who
 - In [Crest](https://crest.readthedocs.io/en/4.15.1/user/ocean-simulation.html#foam), breaking deposits foam that persists and dissipates. [Houdini Whitewater](https://www.sidefx.com/docs/houdini/fluid/whitewater) derives spray, foam and bubbles from the liquid motion and carries particles with the flow. In Swash the shallow-water jump is only a few cells wide. Emitting everything at that step concentrates the white water at the toe and makes its supply depend on the grid. Dividing the rise there by the slope of the much wider drawn face also launches spray too fast.
 - In `src/sim/surf.wgsl`, depth and convergence across the jump drive a roller that travels at the estimated bore speed. Its strength responds over 0.12 s. The face broadens with that strength, with a nominal length of 2.7 jump heights plus 5 cm in developed surf, limited to 1.1 m. Eddies in the moving frame shape the surface and feed air into its forward slope. Foam builds towards the local capacity over 0.05 s. Spray starts on the bulges and inherits the front speed. These are visual scales for the small surf here. The solver still evolves the original water columns.
 
+### 7.4 Waves over rock
+
+Watch the split slab at (-2.6, -11) from the beach. The incoming wave should spread over its low shelf, split around the higher part, then spill down the landward side. The rim of the submerged shelf should never show up as a step in the water. A real impact can still throw up water and foam, as in [these flume observations of flow around boulders](https://onlinelibrary.wiley.com/doi/full/10.1002/esp.4870).
+
+The solver uses the top of a grounded rock as the bed. Water can cross a step once it clears that bed, as in [Chentanez and Müller, section 2.1.4](https://matthias-research.github.io/pages/publications/hfFluid.pdf). The drawn surface used to extend the surrounding water slowly through the entire rock footprint, even where the solver already had water over it. That left a hollow behind the rising wave. Only exposed rock and runoff thinner than 4 mm now use that extension. Over a wet ledge the breaking face can take up the drop in water depth, while the drop in the bed itself stays in place. The water lab's `stoneSurface` checks both a lake covering a ledge and a sheet spilling off it.
+
 ## 8 Under water
 
 | Quantity | Value |
