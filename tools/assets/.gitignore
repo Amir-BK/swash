@@ -1,0 +1,4 @@
+# Downloads and intermediate results. Everything in here can be rebuilt with build.mjs.
+.cache/
+node_modules/
+__pycache__/

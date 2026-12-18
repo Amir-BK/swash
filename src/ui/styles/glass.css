@@ -1,0 +1,81 @@
+.sw-glass {
+  position: absolute;
+  border-radius: var(--sw-radius);
+  box-shadow: 0 0 0 0.5px var(--sw-contour), 0 1px 3px var(--sw-shade), 0 14px 40px -6px var(--sw-shade);
+}
+
+.sw-glass__rim, .sw-glass__face, .sw-glass__edge {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Polished rim: the picture is bent, not blurred. */
+.sw-glass__rim {
+  -webkit-backdrop-filter: var(--sw-refraction) saturate(1.2) brightness(1.05);
+  backdrop-filter: var(--sw-refraction) saturate(1.2) brightness(1.05);
+}
+
+/* Frosted face: compresses the tonal range and keeps the colours, so ink stays readable on foam and on rock. */
+.sw-glass__face {
+  -webkit-backdrop-filter: var(--sw-tone);
+  backdrop-filter: var(--sw-tone);
+  background:
+    linear-gradient(calc(var(--sw-light-angle) + 180deg), color-mix(in srgb, var(--sw-light) 22%, transparent), transparent 46%),
+    color-mix(in srgb, var(--sw-tint) calc(var(--sw-veil-strength) * 100%), transparent);
+}
+.sw-glass--bevel > .sw-glass__face {
+  inset: var(--sw-bevel);
+  border-radius: calc(var(--sw-radius) - var(--sw-bevel));
+}
+
+/* Light runs along the outer edge, strongest towards the sun and a second time where it leaves the glass. */
+.sw-glass__edge::before, .sw-glass--bevel > .sw-glass__edge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--sw-light-angle),
+    color-mix(in srgb, var(--sw-light) 96%, transparent) 0deg,
+    color-mix(in srgb, var(--sw-light) 62%, transparent) 42deg,
+    color-mix(in srgb, var(--sw-light) 24%, transparent) 105deg,
+    color-mix(in srgb, var(--sw-light) 58%, transparent) 180deg,
+    color-mix(in srgb, var(--sw-light) 24%, transparent) 255deg,
+    color-mix(in srgb, var(--sw-light) 62%, transparent) 318deg,
+    color-mix(in srgb, var(--sw-light) 96%, transparent) 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+/* Where the rim meets the face the light sits on the opposite side. */
+.sw-glass--bevel > .sw-glass__edge::after {
+  inset: calc(var(--sw-bevel) - 1px);
+  border-radius: calc(var(--sw-radius) - var(--sw-bevel) + 1px);
+  background: conic-gradient(from calc(var(--sw-light-angle) + 180deg),
+    color-mix(in srgb, var(--sw-light) 62%, transparent) 0deg,
+    color-mix(in srgb, var(--sw-light) 12%, transparent) 80deg,
+    color-mix(in srgb, var(--sw-light) 26%, transparent) 180deg,
+    color-mix(in srgb, var(--sw-light) 12%, transparent) 280deg,
+    color-mix(in srgb, var(--sw-light) 62%, transparent) 360deg);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sw-root { --sw-veil-strength: 0.96 !important; }
+  .sw-glass__rim { display: none; }
+  .sw-glass--bevel > .sw-glass__face { inset: 0; border-radius: inherit; }
+  .sw-glass__face { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .sw-glass--bevel > .sw-glass__edge::after { display: none; }
+}
+
+/* No backdrop filter at all: more body instead of an unreadable pane. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sw-root { --sw-veil-strength: 0.86 !important; }
+}
+
+@media (forced-colors: active) {
+  .sw-root { --sw-ink: CanvasText !important; --sw-line: GrayText !important; }
+  .sw-glass { background: Canvas; border: 1px solid CanvasText; }
+  .sw-glass > * { display: none; }
+}

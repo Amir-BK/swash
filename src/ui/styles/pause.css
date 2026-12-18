@@ -1,0 +1,104 @@
+/* The pause menu: a veil over the still picture and one piece of glass in the middle. No blur over the whole screen
+   and no running animation, so that the paused app costs next to nothing. */
+.sw-pause {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: calc(24px + var(--sw-safe-top)) calc(24px + var(--sw-safe-right)) calc(24px + var(--sw-safe-bottom)) calc(24px + var(--sw-safe-left));
+  pointer-events: auto;
+  cursor: pointer;
+  background: rgb(3 12 16 / 0.32);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.sw-pause--shown { opacity: 1; transition: opacity 0.28s; }
+
+.sw-pause__card {
+  position: relative;
+  width: min(296px, 100%);
+  cursor: default;
+  transform: translateY(8px) scale(0.98);
+  transition: transform 0.22s;
+}
+.sw-pause--shown .sw-pause__card { transform: none; transition: transform 0.5s var(--sw-spring); }
+.sw-pause__glass { inset: 0; }
+.sw-pause__content { position: relative; display: flex; flex-direction: column; padding: 20px 14px 14px; }
+
+.sw-pause__top { display: flex; align-items: center; gap: 12px; margin: 0 2px 14px 6px; }
+.sw-pause__title { margin: 0; font-size: calc(var(--sw-text) + 6px); font-weight: 600; line-height: 26px; }
+
+.sw-root .sw-pause__resume {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 46px;
+  margin-bottom: 8px;
+  border-radius: 23px;
+  background: var(--sw-ink);
+  color: var(--sw-tint);
+  font-size: calc(var(--sw-text) + 1px);
+  font-weight: 600;
+  transition: transform 0.2s var(--sw-spring), opacity 0.15s;
+}
+.sw-pause__resume > .sw-icon { margin-left: -6px; }
+.sw-pause__resume:active { transform: scale(0.97); }
+.sw-pause__resume:focus-visible { outline-offset: 3px; }
+
+.sw-pause__list { display: flex; flex-direction: column; }
+.sw-root .sw-pause__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--sw-row);
+  padding: 0 10px 0 8px;
+  border-radius: 14px;
+  text-align: start;
+  transition: background-color 0.15s;
+}
+.sw-pause__label { flex: 1; }
+.sw-pause__item > .sw-key { opacity: 0.7; }
+.sw-pause__item:focus-visible { outline-offset: -3px; }
+
+.sw-pause__place { margin: 6px 0 0; padding: 0 2px 0 8px; border-top: 1px solid var(--sw-line); padding-top: 8px; }
+.sw-pause__note { margin: 8px 6px 0; font-size: 12.5px; line-height: 1.45; text-wrap: pretty; }
+.sw-pause__note:empty { display: none; }
+.sw-pause__hint { margin: 10px 6px 2px; font-size: 12px; line-height: 1.45; opacity: 0.72; text-wrap: pretty; }
+
+@media (hover: hover) {
+  .sw-pause__item:hover { background: var(--sw-wash); }
+  .sw-pause__resume:hover { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-pause__card, .sw-pause--shown .sw-pause__card { transform: none; transition: none; }
+}
+
+/* The focus point of the photo mode while the mouse is captured: the middle of the picture. */
+.sw-camera__aim {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.sw-root--camera.sw-root--captured .sw-camera__aim { opacity: 0.9; }
+.sw-camera__aim::before, .sw-camera__aim::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid #fff;
+  border-radius: 3px;
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.55));
+  -webkit-mask: conic-gradient(#000 0 0) top left / 8px 8px no-repeat, conic-gradient(#000 0 0) top right / 8px 8px no-repeat,
+    conic-gradient(#000 0 0) bottom left / 8px 8px no-repeat, conic-gradient(#000 0 0) bottom right / 8px 8px no-repeat;
+  mask: conic-gradient(#000 0 0) top left / 8px 8px no-repeat, conic-gradient(#000 0 0) top right / 8px 8px no-repeat,
+    conic-gradient(#000 0 0) bottom left / 8px 8px no-repeat, conic-gradient(#000 0 0) bottom right / 8px 8px no-repeat;
+}
+.sw-camera__aim::after { inset: 11px; border: none; border-radius: 50%; background: #fff; -webkit-mask: none; mask: none; }

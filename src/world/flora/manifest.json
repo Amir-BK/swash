@@ -1,0 +1,618 @@
+{
+ "generator": "tools/assets/flora.mjs, TreeGen Studio 2.17.2",
+ "vertices": 253676,
+ "indices": 484311,
+ "bytes": 8025468,
+ "map": 512,
+ "barkMap": 256,
+ "species": [
+  {
+   "id": "palm_a",
+   "credit": "Coconut Palm, seed 7",
+   "layer": 0,
+   "height": 13.474,
+   "radius": 7.466,
+   "centre": [
+    0.894,
+    6.737,
+    0.2658
+   ],
+   "half": [
+    4.91,
+    6.737,
+    5.3387
+   ],
+   "crown": [
+    0.997,
+    9.963,
+    0.242,
+    4.717
+   ],
+   "roughness": 0.55,
+   "transmit": 0.4,
+   "swing": 1.5,
+   "lods": [
+    {
+     "factor": 0.3,
+     "bark": {
+      "first": 0,
+      "count": 17790
+     },
+     "leaf": {
+      "first": 17790,
+      "count": 20400
+     },
+     "triangles": 12730
+    },
+    {
+     "factor": 0.06,
+     "bark": {
+      "first": 38190,
+      "count": 5928
+     },
+     "leaf": {
+      "first": 44118,
+      "count": 15756
+     },
+     "triangles": 7228
+    },
+    {
+     "factor": 0.015,
+     "bark": {
+      "first": 59874,
+      "count": 1962
+     },
+     "leaf": {
+      "first": 61836,
+      "count": 10836
+     },
+     "triangles": 4266
+    },
+    {
+     "factor": 0.004,
+     "bark": {
+      "first": 72672,
+      "count": 780
+     },
+     "leaf": {
+      "first": 73452,
+      "count": 7596
+     },
+     "triangles": 2792
+    }
+   ]
+  },
+  {
+   "id": "palm_b",
+   "credit": "Coconut Palm, seed 23",
+   "layer": 1,
+   "height": 13.669,
+   "radius": 7.222,
+   "centre": [
+    1.1926,
+    6.8346,
+    0.2231
+   ],
+   "half": [
+    4.9884,
+    6.8346,
+    5.2726
+   ],
+   "crown": [
+    0.928,
+    9.958,
+    0.064,
+    4.774
+   ],
+   "roughness": 0.55,
+   "transmit": 0.4,
+   "swing": 1.5,
+   "lods": [
+    {
+     "factor": 0.3,
+     "bark": {
+      "first": 81048,
+      "count": 17790
+     },
+     "leaf": {
+      "first": 98838,
+      "count": 20400
+     },
+     "triangles": 12730
+    },
+    {
+     "factor": 0.06,
+     "bark": {
+      "first": 119238,
+      "count": 5928
+     },
+     "leaf": {
+      "first": 125166,
+      "count": 15756
+     },
+     "triangles": 7228
+    },
+    {
+     "factor": 0.015,
+     "bark": {
+      "first": 140922,
+      "count": 1962
+     },
+     "leaf": {
+      "first": 142884,
+      "count": 10836
+     },
+     "triangles": 4266
+    },
+    {
+     "factor": 0.004,
+     "bark": {
+      "first": 153720,
+      "count": 780
+     },
+     "leaf": {
+      "first": 154500,
+      "count": 7596
+     },
+     "triangles": 2792
+    }
+   ]
+  },
+  {
+   "id": "tamanu",
+   "credit": "Beach Calophyllum, seed 5",
+   "layer": 2,
+   "height": 11.402,
+   "radius": 7.716,
+   "centre": [
+    0.2877,
+    5.701,
+    -0.4166
+   ],
+   "half": [
+    6.2499,
+    5.701,
+    6.4303
+   ],
+   "crown": [
+    -0.071,
+    7.171,
+    -0.055,
+    5.185
+   ],
+   "roughness": 0.45,
+   "transmit": 0.35,
+   "swing": 0.6,
+   "lods": [
+    {
+     "factor": 0.06,
+     "bark": {
+      "first": 162096,
+      "count": 23541
+     },
+     "leaf": {
+      "first": 185637,
+      "count": 33012
+     },
+     "triangles": 18851
+    },
+    {
+     "factor": 0.02,
+     "bark": {
+      "first": 218649,
+      "count": 5400
+     },
+     "leaf": {
+      "first": 224049,
+      "count": 16170
+     },
+     "triangles": 7190
+    },
+    {
+     "factor": 0.006,
+     "bark": {
+      "first": 240219,
+      "count": 3234
+     },
+     "leaf": {
+      "first": 243453,
+      "count": 7398
+     },
+     "triangles": 3544
+    },
+    {
+     "factor": 0.0015,
+     "bark": {
+      "first": 250851,
+      "count": 885
+     },
+     "leaf": {
+      "first": 251736,
+      "count": 3012
+     },
+     "triangles": 1299
+    }
+   ]
+  },
+  {
+   "id": "hibiscus",
+   "credit": "Sea Hibiscus, seed 3",
+   "layer": 3,
+   "height": 4.968,
+   "radius": 4.14,
+   "centre": [
+    0.257,
+    2.484,
+    0.5093
+   ],
+   "half": [
+    3.4869,
+    2.484,
+    3.2536
+   ],
+   "crown": [
+    0.085,
+    2.97,
+    -0.074,
+    2.554
+   ],
+   "roughness": 0.55,
+   "transmit": 0.5,
+   "swing": 0.7,
+   "lods": [
+    {
+     "factor": 0.07,
+     "bark": {
+      "first": 254748,
+      "count": 20424
+     },
+     "leaf": {
+      "first": 275172,
+      "count": 26868
+     },
+     "triangles": 15764
+    },
+    {
+     "factor": 0.025,
+     "bark": {
+      "first": 302040,
+      "count": 4944
+     },
+     "leaf": {
+      "first": 306984,
+      "count": 13758
+     },
+     "triangles": 6234
+    },
+    {
+     "factor": 0.006,
+     "bark": {
+      "first": 320742,
+      "count": 2895
+     },
+     "leaf": {
+      "first": 323637,
+      "count": 5442
+     },
+     "triangles": 2779
+    },
+    {
+     "factor": 0.0015,
+     "bark": {
+      "first": 329079,
+      "count": 798
+     },
+     "leaf": {
+      "first": 329877,
+      "count": 2214
+     },
+     "triangles": 1004
+    }
+   ]
+  },
+  {
+   "id": "seagrape",
+   "credit": "Sea Grape, seed 9",
+   "layer": 4,
+   "height": 5.243,
+   "radius": 6.539,
+   "centre": [
+    1.9821,
+    2.6215,
+    0.1031
+   ],
+   "half": [
+    4.4229,
+    2.6215,
+    3.4075
+   ],
+   "crown": [
+    1.098,
+    3.35,
+    0.121,
+    2.847
+   ],
+   "roughness": 0.4,
+   "transmit": 0.35,
+   "swing": 0.6,
+   "lods": [
+    {
+     "factor": 0.1,
+     "bark": {
+      "first": 332091,
+      "count": 18000
+     },
+     "leaf": {
+      "first": 350091,
+      "count": 19350
+     },
+     "triangles": 12450
+    },
+    {
+     "factor": 0.03,
+     "bark": {
+      "first": 369441,
+      "count": 7422
+     },
+     "leaf": {
+      "first": 376863,
+      "count": 8856
+     },
+     "triangles": 5426
+    },
+    {
+     "factor": 0.008,
+     "bark": {
+      "first": 385719,
+      "count": 2346
+     },
+     "leaf": {
+      "first": 388065,
+      "count": 3750
+     },
+     "triangles": 2032
+    },
+    {
+     "factor": 0.002,
+     "bark": {
+      "first": 391815,
+      "count": 636
+     },
+     "leaf": {
+      "first": 392451,
+      "count": 1530
+     },
+     "triangles": 722
+    }
+   ]
+  },
+  {
+   "id": "pandanus",
+   "credit": "Screw Pine, seed 4",
+   "layer": 5,
+   "height": 3.288,
+   "radius": 2.485,
+   "centre": [
+    0,
+    1.6438,
+    0
+   ],
+   "half": [
+    1.7976,
+    1.6438,
+    1.7294
+   ],
+   "crown": [
+    0.035,
+    2.106,
+    -0.013,
+    1.542
+   ],
+   "roughness": 0.45,
+   "transmit": 0.45,
+   "swing": 0.8,
+   "lods": [
+    {
+     "factor": 0.4,
+     "bark": {
+      "first": 393981,
+      "count": 0
+     },
+     "leaf": {
+      "first": 393981,
+      "count": 15582
+     },
+     "triangles": 5194
+    },
+    {
+     "factor": 0.12,
+     "bark": {
+      "first": 409563,
+      "count": 0
+     },
+     "leaf": {
+      "first": 409563,
+      "count": 4536
+     },
+     "triangles": 1512
+    },
+    {
+     "factor": 0.03,
+     "bark": {
+      "first": 414099,
+      "count": 0
+     },
+     "leaf": {
+      "first": 414099,
+      "count": 1134
+     },
+     "triangles": 378
+    },
+    {
+     "factor": 0.01,
+     "bark": {
+      "first": 415233,
+      "count": 0
+     },
+     "leaf": {
+      "first": 415233,
+      "count": 1080
+     },
+     "triangles": 360
+    }
+   ]
+  },
+  {
+   "id": "creeper",
+   "credit": "Beach Morning Glory, seed 2",
+   "layer": 6,
+   "height": 0.218,
+   "radius": 0.638,
+   "centre": [
+    0,
+    0.109,
+    0
+   ],
+   "half": [
+    0.4737,
+    0.109,
+    0.6347
+   ],
+   "crown": [
+    -0.001,
+    0.091,
+    -0.026,
+    0.431
+   ],
+   "roughness": 0.5,
+   "transmit": 0.5,
+   "swing": 0.15,
+   "lods": [
+    {
+     "factor": 0.5,
+     "bark": {
+      "first": 416313,
+      "count": 0
+     },
+     "leaf": {
+      "first": 416313,
+      "count": 18708
+     },
+     "triangles": 6236
+    },
+    {
+     "factor": 0.15,
+     "bark": {
+      "first": 435021,
+      "count": 0
+     },
+     "leaf": {
+      "first": 435021,
+      "count": 8250
+     },
+     "triangles": 2750
+    },
+    {
+     "factor": 0.04,
+     "bark": {
+      "first": 443271,
+      "count": 0
+     },
+     "leaf": {
+      "first": 443271,
+      "count": 4722
+     },
+     "triangles": 1574
+    },
+    {
+     "factor": 0.04,
+     "bark": {
+      "first": 447993,
+      "count": 0
+     },
+     "leaf": {
+      "first": 447993,
+      "count": 4722
+     },
+     "triangles": 1574
+    }
+   ]
+  },
+  {
+   "id": "fern",
+   "credit": "Poly Haven fern_02 (CC0)",
+   "layer": 7,
+   "height": 0.428,
+   "radius": 1.713,
+   "centre": [
+    0.4581,
+    0.2138,
+    0.4401
+   ],
+   "half": [
+    0.9863,
+    0.2138,
+    0.862
+   ],
+   "crown": [
+    0.493,
+    0.122,
+    0.245,
+    0.937
+   ],
+   "roughness": 0.55,
+   "transmit": 0.6,
+   "swing": 0.5,
+   "lods": [
+    {
+     "factor": 1,
+     "bark": {
+      "first": 452715,
+      "count": 0
+     },
+     "leaf": {
+      "first": 452715,
+      "count": 18696
+     },
+     "triangles": 6232
+    },
+    {
+     "factor": 0.45,
+     "bark": {
+      "first": 471411,
+      "count": 0
+     },
+     "leaf": {
+      "first": 471411,
+      "count": 8412
+     },
+     "triangles": 2804
+    },
+    {
+     "factor": 0.18,
+     "bark": {
+      "first": 479823,
+      "count": 0
+     },
+     "leaf": {
+      "first": 479823,
+      "count": 3366
+     },
+     "triangles": 1122
+    },
+    {
+     "factor": 0.06,
+     "bark": {
+      "first": 483189,
+      "count": 0
+     },
+     "leaf": {
+      "first": 483189,
+      "count": 1122
+     },
+     "triangles": 374
+    }
+   ]
+  }
+ ]
+}

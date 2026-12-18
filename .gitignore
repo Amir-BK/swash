@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.vite/
+*.log
+.env
+.env.*
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
+
+# Local build caches, captures and worktrees
+/.cache/
+/shots/
+/.worktrees/

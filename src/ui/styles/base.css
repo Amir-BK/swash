@@ -1,0 +1,169 @@
+/* Registered, so that a change between light and dark glass fades instead of snapping. */
+@property --sw-ink { syntax: "<color>"; inherits: true; initial-value: #0a1c22; }
+@property --sw-tint { syntax: "<color>"; inherits: true; initial-value: #f1f7f5; }
+@property --sw-veil-strength { syntax: "<number>"; inherits: true; initial-value: 0.58; }
+@property --sw-light { syntax: "<color>"; inherits: true; initial-value: #ffffff; }
+@property --sw-light-angle { syntax: "<angle>"; inherits: true; initial-value: -40deg; }
+
+.sw-root {
+  --sw-margin: 16px;
+  --sw-width: 312px;
+  --sw-pad: 18px;
+  --sw-row: 44px;
+  --sw-text: 13px;
+  --sw-bevel: 6px;
+  --sw-hit: auto;
+  --sw-safe-top: env(safe-area-inset-top, 0px);
+  --sw-safe-right: env(safe-area-inset-right, 0px);
+  --sw-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --sw-safe-left: env(safe-area-inset-left, 0px);
+  /* Response of a damped spring with a trace of overshoot. */
+  --sw-spring: linear(0, 0.052 3.1%, 0.18 6.8%, 0.602 16.7%, 0.772 22.1%, 0.891 27.9%, 0.966 34.4%, 0.998 40.2%, 1.011 46.9%, 1.011 55.2%, 1.001 78.4%, 1);
+
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  overflow: clip;
+  pointer-events: none;
+  contain: layout style;
+  zoom: var(--sw-scale, 1);
+
+  /* Windows 11 draws the Text cut of its variable face for this size, Apple and Android bring their own. */
+  font: 400 var(--sw-text) / 1.35 "Segoe UI Variable Text", "SF Pro Text", -apple-system, system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  text-size-adjust: 100%;
+  text-align: start;
+  color: var(--sw-ink);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  /* Not the light: it moves with the time of day, and every animated step would restyle the whole interface each frame. */
+  transition: --sw-ink 0.45s, --sw-tint 0.45s, --sw-veil-strength 0.6s;
+}
+
+.sw-root[data-glass="light"] {
+  --sw-ink: #0a1c22;
+  --sw-tint: #f1f7f5;
+  --sw-line: rgb(10 28 34 / 0.27);
+  --sw-wash: rgb(10 28 34 / 0.07);
+  --sw-tone: blur(20px) saturate(1.75) contrast(0.78) brightness(1.1);
+  --sw-shade: rgb(8 30 36 / 0.22);
+  --sw-contour: rgb(8 30 36 / 0.2);
+}
+
+.sw-root[data-glass="dark"] {
+  --sw-ink: #f4faf8;
+  --sw-tint: #07151b;
+  --sw-line: rgb(244 250 248 / 0.3);
+  --sw-wash: rgb(244 250 248 / 0.1);
+  --sw-tone: blur(20px) saturate(1.6) contrast(0.82) brightness(0.78);
+  --sw-shade: rgb(0 6 9 / 0.4);
+  --sw-contour: rgb(0 8 12 / 0.35);
+}
+
+.sw-root *, .sw-root *::before, .sw-root *::after { box-sizing: border-box; }
+.sw-root [hidden] { display: none !important; }
+
+.sw-root button {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.sw-root i { font-style: normal; }
+.sw-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+.sw-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sw-icon .sw-solid { fill: currentColor; stroke: none; }
+
+.sw-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sw-ink) 42%, transparent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+}
+/* The language switch in the head of the settings and of the pause menu: two short words, the chosen one on a lit pill. */
+.sw-lang { display: flex; flex: none; gap: 2px; margin-left: auto; padding: 2px; border-radius: 15px; box-shadow: inset 0 0 0 1px var(--sw-line); }
+.sw-root .sw-lang__option {
+  min-width: 34px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 13px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+  opacity: 0.7;
+  transition: background-color 0.15s, color 0.15s, opacity 0.15s;
+}
+.sw-root .sw-lang__option[aria-checked="true"] { background: var(--sw-ink); color: var(--sw-tint); opacity: 1; }
+.sw-lang__option:focus-visible { outline-offset: 2px; }
+@media (hover: hover) {
+  .sw-lang__option[aria-checked="false"]:hover { background: var(--sw-wash); opacity: 1; }
+}
+
+/* Forced colours drop the shadow that draws the cap. */
+@media (forced-colors: active) {
+  .sw-key { box-shadow: none; outline: 1px solid CanvasText; outline-offset: -1px; }
+}
+
+.sw-root :focus { outline: none; }
+.sw-root :focus-visible {
+  outline: 2px solid var(--sw-ink);
+  outline-offset: 2px;
+}
+
+/* Only for screen readers. */
+.sw-hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Key H: only what the visitor calls up himself still appears (the tool ring, the read-out of key T).
+   A photo shows nothing at all. */
+.sw-root--hidden > :not(.sw-start, .sw-trouble, .sw-ring, .sw-stats),
+.sw-root--photo > * { visibility: hidden !important; opacity: 0 !important; }
+
+@media (pointer: coarse) {
+  .sw-root {
+    --sw-margin: 12px;
+    --sw-width: min(344px, 100vw - 24px);
+    --sw-pad: 20px;
+    --sw-row: 50px;
+    --sw-text: 14px;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .sw-root[data-glass="light"] { --sw-ink: #00090c; --sw-line: rgb(0 9 12 / 0.6); }
+  .sw-root[data-glass="dark"] { --sw-ink: #ffffff; --sw-line: rgb(255 255 255 / 0.65); }
+}

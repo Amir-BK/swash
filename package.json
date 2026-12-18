@@ -1,0 +1,28 @@
+{
+  "name": "swash",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Swash: a real-time ocean, surf and sand simulation in the browser (three.js, WebGPU)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "check": "tsc --noEmit",
+    "shot": "node tools/shot.mjs",
+    "publish:pages": "node tools/publish.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "@webgpu/types": "^0.1.74",
+    "playwright-core": "^1.66.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

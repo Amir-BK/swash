@@ -1,0 +1,78 @@
+.sw-dock {
+  position: absolute;
+  top: calc(var(--sw-margin) + var(--sw-safe-top));
+  right: calc(var(--sw-margin) + var(--sw-safe-right));
+  width: 44px;
+  height: 44px;
+}
+
+.sw-dock__glass { top: 0; right: 0; transition: box-shadow 0.5s; }
+.sw-dock__glass > .sw-glass__rim, .sw-dock__glass > .sw-glass__face { transition: opacity 0.3s, visibility 0s; }
+.sw-dock__glass > .sw-glass__edge { transition: opacity 0.3s; }
+
+.sw-dock__button {
+  position: absolute !important;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  display: grid !important;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  pointer-events: var(--sw-hit);
+}
+.sw-dock__button > .sw-icon { grid-area: 1 / 1; transition: opacity 0.25s, transform 0.35s var(--sw-spring); }
+.sw-dock__button:active > .sw-icon { transform: scale(0.9); }
+.sw-dock__close { opacity: 0; transform: rotate(-45deg) scale(0.7); }
+.sw-dock__button:focus-visible { outline-offset: -5px; }
+
+/* At rest a faint ring remains, without any backdrop filter, so the closed UI costs nothing. */
+.sw-dock:not(.sw-dock--awake, .sw-dock--open) {
+  .sw-dock__glass { box-shadow: 0 0 0 0.5px transparent; transition-duration: 0.9s; }
+  .sw-glass__rim, .sw-glass__face { opacity: 0; visibility: hidden; transition: opacity 0.9s, visibility 0s 0.9s; }
+  .sw-glass__edge { opacity: 0.42; transition-duration: 0.9s; }
+  .sw-dock__button > .sw-icon { opacity: 0; transition-duration: 0.9s; }
+}
+
+.sw-dock--open {
+  .sw-dock__tune { opacity: 0; transform: rotate(45deg) scale(0.7); }
+  .sw-dock__close { opacity: 1; transform: none; }
+}
+
+/* The page stays where it is, the growing glass uncovers it. */
+.sw-view {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  overflow: hidden;
+  border-radius: 22px;
+  pointer-events: var(--sw-hit);
+}
+.sw-page {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: var(--sw-width);
+  max-height: var(--sw-max-height, 100vh);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.sw-page--shown { opacity: 1; transition: opacity 0.22s 0.05s; }
+
+/* While a slider is held only its row stays, the picture is free. */
+.sw-dock--scrub .sw-dock__glass { box-shadow: 0 0 0 0.5px transparent; transition-duration: 0.18s; }
+.sw-dock--scrub .sw-dock__glass > .sw-glass__rim, .sw-dock--scrub .sw-dock__glass > .sw-glass__face { opacity: 0; visibility: hidden; transition: opacity 0.18s, visibility 0s 0.18s; }
+.sw-dock--scrub .sw-dock__glass > .sw-glass__edge { opacity: 0.16; transition-duration: 0.18s; }
+.sw-dock--scrub .sw-dock__button { opacity: 0; transition: opacity 0.18s; }
+
+@media (hover: hover) {
+  .sw-dock__button:hover:not(:active) > .sw-dock__tune { transform: scale(1.08); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-dock__button > .sw-icon { transition: opacity 0.12s; transform: none !important; }
+}

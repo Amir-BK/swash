@@ -1,0 +1,129 @@
+/* Start and trouble screens share the colour of the page behind the canvas, so the first paint already fits. */
+.sw-start, .sw-trouble {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  color: #eef6f4;
+  --sw-ink: #eef6f4;
+  --sw-tint: #0b1216;
+}
+.sw-start { pointer-events: auto; display: grid; place-items: center; }
+
+/* The dark water over the beach: a sheet with a ragged lower edge, below the screen while loading. It carries the dusk sky. */
+.sw-start__water, .sw-start__film { position: absolute; left: 0; top: 0; width: 100%; height: 132%; will-change: transform; }
+.sw-start__sheet { position: absolute; left: 0; top: 0; height: 100%; width: max(100%, 150vh); }
+/* Narrow screens see a part of the shore instead of squeezed lobes. */
+.sw-start__film { left: -6%; width: max(112%, 170vh); }
+
+/* The sky covers the screen and a little more of the sheet (100 / 132), and fades out before the ragged edge. A glow sits low, and broad soft patches of light drift in it. */
+.sw-start__sky { position: absolute; left: 0; top: 0; width: 100%; height: 80%; overflow: hidden; }
+.sw-start__sky::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 72%, #0c171c); }
+.sw-start__glow, .sw-start__light { position: absolute; border-radius: 50%; }
+.sw-start__glow {
+  inset: 0;
+  border-radius: 0;
+  background:
+    radial-gradient(80% 50% at 50% 95%, rgb(52 150 160 / 0.55), transparent 100%),
+    radial-gradient(38% 26% at 86% 90%, rgb(236 206 150 / 0.2), transparent 100%),
+    radial-gradient(40% 26% at 10% 92%, rgb(64 160 170 / 0.22), transparent 100%),
+    radial-gradient(110% 80% at 50% 42%, transparent 50%, rgb(2 8 11 / 0.55));
+}
+.sw-start__light { background: radial-gradient(closest-side, var(--light, rgb(150 215 215 / 0.2)), transparent); will-change: transform; }
+.sw-start__light--a { left: 6%; top: 36%; width: 62%; height: 28%; --light: rgb(120 220 225 / 0.22); animation: sw-start-drift 23s ease-in-out infinite alternate; }
+.sw-start__light--b { left: 40%; top: 52%; width: 56%; height: 24%; --light: rgb(236 208 156 / 0.14); animation: sw-start-drift 29s ease-in-out -9s infinite alternate-reverse; }
+.sw-start__light--c { left: -8%; top: 62%; width: 46%; height: 30%; --light: rgb(80 190 205 / 0.24); animation: sw-start-drift 35s ease-in-out -17s infinite alternate; }
+@keyframes sw-start-drift { from { transform: translate3d(-9%, 0, 0) scale(1); } to { transform: translate3d(11%, -6%, 0) scale(1.12); } }
+
+/* The pane: dark glass like the menus, with the word on it. */
+.sw-start {
+  --sw-tone: blur(20px) saturate(1.6) contrast(0.82) brightness(0.78);
+  --sw-shade: rgb(0 6 9 / 0.4);
+  --sw-contour: rgb(0 8 12 / 0.35);
+  --sw-veil-strength: 0.5;
+  /* A cool white edge, whatever the time of day is: the sky here is always dusk. */
+  --sw-light: #e4f6f2;
+}
+.sw-start__mark { position: relative; width: min(440px, 100vw - 40px); transform: translateY(-3vh); }
+.sw-start__glass { inset: 0; }
+.sw-start__body { position: relative; padding: 46px min(48px, 9vw) 22px; }
+.sw-start__word { position: relative; }
+.sw-word, .sw-water { display: block; width: 100%; height: auto; overflow: visible; }
+.sw-start__word > .sw-water { position: absolute; inset: 0; opacity: 0.2; }
+
+/* Uncovering the line: window and content move against each other, without any repaint. */
+.sw-start__window { position: absolute; top: 0; height: 130%; overflow: hidden; transition: transform 0.6s cubic-bezier(0.3, 0.1, 0.2, 1); }
+.sw-start__pane { position: relative; width: 100%; height: 100%; transition: transform 0.6s cubic-bezier(0.3, 0.1, 0.2, 1); }
+.sw-start__pane > .sw-water { position: absolute; top: 0; }
+
+.sw-start__status { display: flex; align-items: center; gap: 9px; margin-top: 30px; padding-top: 14px; border-top: 1px solid rgb(238 246 244 / 0.14); line-height: 18px; }
+.sw-start__label { flex: 1; min-width: 0; margin: 0; min-height: 18px; opacity: 0.8; }
+.sw-start__percent { opacity: 0.62; }
+.sw-start__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #9fe0dc; box-shadow: 0 0 8px rgb(159 224 220 / 0.7); animation: sw-start-breathe 2.2s ease-in-out infinite; }
+@keyframes sw-start-breathe { 50% { opacity: 0.25; } }
+
+.sw-start--leaving { pointer-events: none; }
+.sw-start--leaving .sw-start__mark { opacity: 0; transform: translateY(-9vh); transition: opacity 0.5s, transform 0.9s cubic-bezier(0.5, 0, 0.9, 0.5); }
+.sw-start--leaving .sw-start__water { transform: translateY(-101%); transition: transform 2s cubic-bezier(0.5, 0, 0.16, 1) 0.1s; }
+.sw-start--leaving .sw-start__film { transform: translateY(-101%); transition: transform 2.3s cubic-bezier(0.42, 0, 0.2, 1) 0.28s; }
+
+.sw-trouble {
+  pointer-events: auto;
+  overflow: auto;
+  display: grid;
+  padding: calc(32px + var(--sw-safe-top)) calc(24px + var(--sw-safe-right)) calc(32px + var(--sw-safe-bottom)) calc(24px + var(--sw-safe-left));
+  background: #0b1216;
+  font-size: 15px;
+  line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.sw-root .sw-trouble:focus { outline: none; }
+.sw-trouble__page { margin: auto; width: min(480px, 100%); }
+.sw-trouble__mark { position: relative; width: 148px; margin: 0 0 44px -21px; }
+.sw-trouble__mark > .sw-water { position: absolute; inset: 0; }
+.sw-trouble__title { margin: 0 0 12px; font-size: 25px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+.sw-trouble__text { margin: 0; text-wrap: pretty; }
+.sw-trouble__steps { margin: 20px 0 0; padding: 0; text-wrap: pretty; }
+ol.sw-trouble__steps { list-style: none; counter-reset: step; }
+ol.sw-trouble__steps > li { counter-increment: step; position: relative; padding-left: 26px; }
+ol.sw-trouble__steps > li + li { margin-top: 8px; }
+ol.sw-trouble__steps > li::before { content: counter(step) "."; position: absolute; left: 0; }
+.sw-trouble__buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 32px; }
+.sw-trouble__detail { display: block; margin-top: 28px; font: 12px/1.5 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; opacity: 0.72; overflow-wrap: anywhere; }
+
+.sw-root .sw-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 20px 0 14px;
+  border-radius: 22px;
+  box-shadow: inset 0 0 0 1px rgb(238 246 244 / 0.42);
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color 0.15s;
+}
+.sw-root .sw-button--main { background: #eef6f4; color: #0b1216; box-shadow: none; }
+
+@media (max-height: 520px) {
+  .sw-trouble { padding-block: 20px; }
+  .sw-trouble__mark { width: 112px; margin: 0 0 20px -16px; }
+  .sw-trouble__steps { margin-top: 12px; }
+  .sw-trouble__buttons { margin-top: 18px; }
+}
+@media (max-width: 480px) {
+  .sw-trouble__buttons { flex-direction: column; }
+  .sw-root .sw-button { justify-content: center; padding: 0 20px; }
+}
+
+@media (hover: hover) {
+  .sw-button:hover { background: rgb(238 246 244 / 0.1); }
+  .sw-button--main:hover { background: #fff; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-start__window, .sw-start__pane { transition: none; }
+  .sw-start__light, .sw-start__dot { animation: none; }
+  .sw-start--leaving { opacity: 0; transition: opacity 0.45s; }
+  .sw-start--leaving .sw-start__mark, .sw-start--leaving .sw-start__water, .sw-start--leaving .sw-start__film { transform: none; transition: none; }
+}

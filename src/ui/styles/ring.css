@@ -1,0 +1,66 @@
+.sw-ring { position: absolute; inset: 0; z-index: 4; }
+.sw-ring--pointer { pointer-events: auto; cursor: default; }
+
+/* A point without size: everything on the ring is placed around it. */
+.sw-ring__plate {
+  position: absolute;
+  width: 0;
+  height: 0;
+  transform: scale(0.82);
+  transition: transform 0.16s cubic-bezier(0.5, 0, 0.9, 0.6);
+}
+.sw-ring__plate:focus-visible { outline: none; }
+.sw-ring--shown > .sw-ring__plate { transform: none; transition: transform 0.4s var(--sw-spring); }
+
+/* The parts fade one by one. Fading the plate itself would cut the glass off from the picture behind it. */
+.sw-ring__glass { left: -116px; top: -116px; width: 232px; height: 232px; box-shadow: none; }
+.sw-ring__glass > *, .sw-ring__label, .sw-ring__item, .sw-ring__mark { opacity: 0; transition: opacity 0.14s; }
+.sw-ring--shown :is(.sw-ring__glass > *, .sw-ring__label, .sw-ring__mark) { opacity: 1; transition-duration: 0.16s; }
+.sw-ring--shown .sw-ring__glass { box-shadow: 0 0 0 0.5px var(--sw-contour), 0 1px 3px var(--sw-shade), 0 14px 40px -6px var(--sw-shade); transition: box-shadow 0.2s; }
+.sw-ring--shown .sw-ring__item { opacity: 0.88; transition-duration: 0.16s; }
+
+.sw-root .sw-ring__item {
+  position: absolute;
+  left: -24px;
+  top: -24px;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  cursor: inherit;
+}
+.sw-ring__item > .sw-icon { width: 32px; height: 32px; transition: transform 0.3s var(--sw-spring); }
+.sw-ring--shown .sw-ring__item--on { opacity: 1; }
+.sw-ring__item--on > .sw-icon { transform: scale(1.14); }
+
+.sw-ring__segments { position: absolute; opacity: 0; transition: transform 0.32s var(--sw-spring), opacity 0.14s; }
+.sw-ring--shown .sw-ring__segments--on { opacity: 1; }
+.sw-ring__segments > svg, .sw-ring__mark > svg { position: absolute; left: -116px; top: -116px; width: 232px; height: 232px; }
+.sw-ring__segment { fill: color-mix(in srgb, var(--sw-ink) 11%, transparent); }
+.sw-ring__arc, .sw-ring__used { fill: none; stroke: var(--sw-ink); stroke-width: 2; }
+.sw-ring__used { stroke-width: 1.5; }
+
+.sw-ring__label {
+  position: absolute;
+  left: -42px;
+  top: -24px;
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 48px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+  /* A second line under the name, such as the weight of a stone. */
+  white-space: pre-line;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-ring__plate, .sw-ring--shown > .sw-ring__plate { transform: none; transition: none; }
+  .sw-ring__segments, .sw-ring__item > .sw-icon { transition: opacity 0.14s; }
+  .sw-ring__item--on > .sw-icon { transform: none; }
+}
+
+@media (forced-colors: active) {
+  .sw-ring__segment { fill: Highlight; }
+}

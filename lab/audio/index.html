@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lab: audio</title>
+<style>
+  :root { color-scheme: dark; --ink: #dfe8ec; --dim: #8fa3ac; --line: #26353d; --bg: #0c1317; --panel: #121c21; --hot: #58b8d8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 100vh; }
+  aside { padding: 18px; border-right: 1px solid var(--line); background: var(--panel); display: grid; gap: 20px; align-content: start; }
+  main { padding: 18px; display: grid; gap: 14px; align-content: start; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  h2 { font-size: 12px; margin: 0 0 8px; font-weight: 600; color: var(--dim); }
+  .keys { display: flex; flex-wrap: wrap; gap: 6px; }
+  button { font: inherit; color: inherit; background: #1b2930; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  button:hover { border-color: var(--hot); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  button[aria-pressed=true] { background: var(--hot); border-color: var(--hot); color: #06212b; }
+  label { display: grid; grid-template-columns: 88px 1fr 40px; gap: 8px; align-items: center; }
+  label output { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
+  input[type=range] { width: 100%; accent-color: var(--hot); }
+  canvas { width: 100%; display: block; border: 1px solid var(--line); border-radius: 6px; }
+  #spectrum { height: 420px; }
+  #energy { height: 150px; }
+  #status { color: var(--dim); font-variant-numeric: tabular-nums; min-height: 1.5em; }
+  .legend { display: flex; gap: 16px; color: var(--dim); }
+  .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+</style>
+<body>
+  <aside>
+    <div><h1>Sound of the beach</h1><div id="status">Press a place to listen.</div></div>
+    <section><h2>Places</h2><div class="keys" id="scenes"></div></section>
+    <section><h2>Events</h2><div class="keys" id="events"></div></section>
+    <section><h2>Balance</h2><div id="mix"></div></section>
+    <section><h2>Listener</h2><div id="listener"></div></section>
+    <section><h2>Engine</h2><div class="keys" id="engine"></div></section>
+  </aside>
+  <main>
+    <div><h2>Spectrum, 40 Hz to 20 kHz, last 24 s</h2><canvas id="spectrum"></canvas></div>
+    <div><h2>What the sea does and how loud it gets</h2><canvas id="energy"></canvas></div>
+    <div class="legend" id="legend"></div>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
